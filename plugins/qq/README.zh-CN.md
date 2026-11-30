@@ -92,7 +92,7 @@ allowlist 上的任何人都能向你的 Claude Code 会话下指令，权限与
 
 | 工具 | 用途 |
 | --- | --- |
-| `reply` | 发到 Direct chat 或群。参数 `chat_id` + `text`；可选 `reply_to`（消息 ID），引用那条消息；可选 `files`（绝对路径）带附件，最多 10 个，每个 25 MB。文字以 Markdown 发送，超过 2000 字符自动拆分。Markdown 消息不带引用，因为电脑 QQ 把一条带引用的 Markdown 消息显示了三遍；只有 QQ 拒收 Markdown、改发纯文本时才带引用。返回 QQ 确认了的消息的 ID。 |
+| `reply` | 发到 Direct chat 或群。参数 `chat_id` + `text`；可选 `reply_to`（消息 ID），让回答显示为引用那条消息；可选 `files`（绝对路径）带附件，最多 10 个，每个 25 MB。文字以 Markdown 发送，超过 2000 字符自动拆分。带 `reply_to` 时，第一条消息以纯文本发送并带引用，里面的 Markdown 原样显示，因为电脑 QQ 把带引用的 Markdown 消息显示三遍、带引用的纯文本只显示一遍；QQ 拒收这个引用时，这条消息不带引用再发一次。返回 QQ 确认了的消息的 ID。 |
 | `download_attachment` | 按消息 ID 把某条消息的全部附件下载到 `~/.claude/channels/qq/inbox/`，返回文件路径和元数据。 |
 | `recall` | 撤回机器人自己发的消息，限发出后两分钟内，且只能撤回 server 本次启动以来发出的。 |
 

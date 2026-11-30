@@ -298,8 +298,6 @@ test('an answer in a group can quote a message of that group, and not one of a D
   gateway.receive(inGroup)
   gateway.receive(inDirectChat)
   await settle()
-  // Only plain text carries a quote, so QQ is made to refuse the Markdown.
-  gateway.refuse = attempt => (attempt.content.type === 'markdown' ? new SendRefusedError('markdown not allowed') : undefined)
 
   await callTool('reply', { chat_id: GROUP, text: 'one', reply_to: inGroup.messageId })
   const other = await callTool('reply', { chat_id: GROUP, text: 'two', reply_to: inDirectChat.messageId })

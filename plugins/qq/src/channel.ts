@@ -53,9 +53,9 @@ const INSTRUCTIONS = [
     'The person writing reads QQ, not this terminal.',
   'Anything you want them to see must be sent with the reply tool, passing the chat_id from the tag: ' +
     'what you write in the terminal never reaches QQ. Write the text as Markdown; long text is split into ' +
-    'several messages for you. When it would be unclear which message you are answering, say so in the ' +
-    'text: an answer goes out as Markdown, which QQ cannot show as quoting, so reply_to shows a quote only ' +
-    'in the rare answer QQ takes as plain text instead. To send an image or a file, pass its ' +
+    'several messages for you. Pass a message_id as reply_to only when it would be unclear which message ' +
+    'you are answering; QQ then shows your answer as quoting it, as plain text with the Markdown left as ' +
+    'written, so keep a quoting answer short and plain. To send an image or a file, pass its ' +
     'absolute path in files; one of over 25 MB is refused, so offer another way to deliver it.',
   'You can also write first, with no message to answer, for example to report that a long task has ' +
     'finished. Any Sender on the allowlist and any registered group can be written to at any time: a Direct ' +
@@ -136,8 +136,8 @@ const TOOLS = [
         reply_to: {
           type: 'string',
           description:
-            'Optional. The message_id of an inbound message to quote. The quote shows only when QQ refuses the ' +
-            'Markdown and the answer goes out as plain text; a Markdown answer is sent without it. Only recent ' +
+            'Optional. The message_id of an inbound message to quote: QQ then shows the answer as a reply to it. ' +
+            'The first message of the answer goes out as plain text, with its Markdown shown as written. Only recent ' +
             'messages can be quoted.',
         },
         files: {
@@ -450,16 +450,19 @@ export function createChannel({
       ...chunks.map((chunk, index) => ({
         label: chunks.length === 1 ? 'the text' : `part ${index + 1} of ${chunks.length} of the text`,
         send: () => {
-          // Only the first message of a long answer carries the quote, and only as plain text: see OutboundContent.
-          const quote = index === 0 && quoting ? { quoting } : {}
-          return replies.deliver(
-            chatId,
-            [
-              { type: 'markdown', text: chunk },
-              { type: 'text', text: chunk, ...quote },
-            ],
-            { delivery, part: index + 1 },
-          )
+          // Only the first message of a long answer carries the quote, and only plain text can carry one
+          // (see OutboundContent). If QQ refuses the quote, the text goes without it.
+          const forms: OutboundContent[] =
+            index === 0 && quoting
+              ? [
+                  { type: 'text', text: chunk, quoting },
+                  { type: 'text', text: chunk },
+                ]
+              : [
+                  { type: 'markdown', text: chunk },
+                  { type: 'text', text: chunk },
+                ]
+          return replies.deliver(chatId, forms, { delivery, part: index + 1 })
         },
       })),
       ...files.map((file, index) => ({

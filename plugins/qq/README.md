@@ -92,7 +92,7 @@ Anyone on the allowlist can give your Claude Code session instructions, with wha
 
 | Tool | Purpose |
 | --- | --- |
-| `reply` | Send to a Direct chat or a group. Takes `chat_id` + `text`, optionally `reply_to` (message ID) to quote that message and `files` (absolute paths) for attachments — max 10 files, 25 MB each. Text is sent as Markdown and auto-chunked at 2000 characters. A Markdown message is sent without the quote, because desktop QQ showed one that quoted a message three times over; the quote shows only when QQ refuses the Markdown and the text goes out as plain text. Returns the IDs of the messages QQ confirmed. |
+| `reply` | Send to a Direct chat or a group. Takes `chat_id` + `text`, optionally `reply_to` (message ID) to show the answer as quoting that message and `files` (absolute paths) for attachments — max 10 files, 25 MB each. Text is sent as Markdown and auto-chunked at 2000 characters. With `reply_to`, the first message goes out as plain text, its Markdown shown as written, because desktop QQ shows a Markdown message that quotes another three times over and a plain-text one once; when QQ refuses the quote, that message is sent again without it. Returns the IDs of the messages QQ confirmed. |
 | `download_attachment` | Download all attachments from a specific message by ID to `~/.claude/channels/qq/inbox/`. Returns file paths + metadata. |
 | `recall` | Take back a message the bot sent, within two minutes of sending it. Only works on messages sent since the server last started. |
 

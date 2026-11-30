@@ -257,7 +257,7 @@ test('splitting keeps the indentation of the line a new message starts with', as
   expect(gateway.sent.map(message => message.text)).toEqual([first, second])
 })
 
-test('reply_to quotes nothing in a Markdown answer, which desktop QQ would show several times', async () => {
+test('reply_to sends the first message as plain text quoting that message, and the rest as Markdown', async () => {
   const { gateway, callTool } = await startWithPairedSender('SENDER1')
   const question = { ...messageFrom('SENDER1', 'is the build green?'), quoteRef: 'REFIDX_question' }
   const later = { ...messageFrom('SENDER1', 'and the deploy?'), quoteRef: 'REFIDX_later' }
@@ -272,25 +272,28 @@ test('reply_to quotes nothing in a Markdown answer, which desktop QQ would show 
   })
 
   expect(result.isError).toBe(false)
-  expect(gateway.sent[0]!.content).toEqual({ type: 'markdown', text: 'a'.repeat(1500) })
-  expect(gateway.sent[1]!.content).toEqual({ type: 'markdown', text: 'b'.repeat(1500) })
+  // Desktop QQ shows a quoting Markdown message several times, and a quoting plain-text one once.
+  expect(gateway.attempts.map(attempt => attempt.content)).toEqual([
+    { type: 'text', text: 'a'.repeat(1500), quoting: 'REFIDX_question' },
+    { type: 'markdown', text: 'b'.repeat(1500) },
+  ])
   // Quoting does not change which message the Passive reply answers: still the latest.
   expect(gateway.sent[0]!.answering).toEqual({ messageId: later.messageId, sequence: 1 })
 })
 
-test('the plain-text resend of a rejected Markdown message quotes the message, on the first message only', async () => {
+test('when QQ refuses the quote, the plain text is sent again without it', async () => {
   const { gateway, callTool } = await startWithPairedSender('SENDER1')
   const question = { ...messageFrom('SENDER1', 'is the build green?'), quoteRef: 'REFIDX_question' }
   gateway.receive(question)
   await settle()
-  gateway.refuse = attempt => (attempt.content.type === 'markdown' ? new SendRefusedError('markdown not allowed') : undefined)
+  gateway.refuse = attempt => ('quoting' in attempt.content ? new SendRefusedError('the quote is out of date') : undefined)
 
-  await callTool('reply', { chat_id: 'SENDER1', reply_to: question.messageId, text: ['a'.repeat(1500), 'b'.repeat(1500)].join('\n\n') })
+  const result = await callTool('reply', { chat_id: 'SENDER1', reply_to: question.messageId, text: 'yes' })
 
-  expect(gateway.attempts[0]!.content).toEqual({ type: 'markdown', text: 'a'.repeat(1500) })
-  expect(gateway.sent.map(message => message.content)).toEqual([
-    { type: 'text', text: 'a'.repeat(1500), quoting: 'REFIDX_question' },
-    { type: 'text', text: 'b'.repeat(1500) },
+  expect(result.isError).toBe(false)
+  expect(gateway.attempts.map(attempt => attempt.content)).toEqual([
+    { type: 'text', text: 'yes', quoting: 'REFIDX_question' },
+    { type: 'text', text: 'yes' },
   ])
 })
 

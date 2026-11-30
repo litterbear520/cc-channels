@@ -157,8 +157,8 @@ export interface InboundAttachment {
 /**
  * What one outbound message carries. QQ renders `markdown` and shows `text` as
  * written. Only `text` can quote: desktop QQ showed a Markdown message that
- * quoted another three times over (2026-11-30), and the official SDK leaves
- * the quote off Markdown too.
+ * quoted another three times over, and a plain-text one once (2026-11-30).
+ * The official SDK leaves the quote off Markdown too.
  */
 export type OutboundContent =
   | { type: 'text'; text: string; quoting?: QuoteRef }
