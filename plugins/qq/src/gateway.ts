@@ -27,14 +27,20 @@ export interface QQGateway {
   /**
    * Sends one message to a Direct chat or a Group chat, named by its chat ID:
    * as a Passive reply when `answering` names an inbound message of that chat,
-   * otherwise as a Proactive message. Resolves with the ID QQ gave the message.
+   * otherwise as a Proactive message. Resolves with QQ's answer, which holds
+   * the ID QQ gave the message.
    *
    * Rejects with {@link SendRefusedError} only when it is certain that QQ did
    * not take the message: QQ answered with an error, or the request never left.
-   * Any other rejection means the message may have arrived, for example when
-   * the connection broke before QQ's answer came back.
+   * Rejects with {@link SendUnconfirmedError} when QQ took the message but its
+   * answer does not confirm that the message will be shown. Any other rejection
+   * means the message may have arrived, for example when the connection broke
+   * before QQ's answer came back.
+   *
+   * Every rejection that got as far as QQ's answer is a {@link SendError}
+   * carrying what the answer said.
    */
-  send(chatId: string, content: OutboundContent, answering?: PassiveReplyTarget): Promise<string>
+  send(chatId: string, content: OutboundContent, answering?: PassiveReplyTarget): Promise<SendReceipt & { messageId: string }>
   /**
    * Shows the bot as typing in a Sender's Direct chat for a while, in answer
    * to one of their messages. It is not a message: QQ returns no ID for it, and
@@ -196,9 +202,48 @@ export class CredentialsRejectedError extends Error {
   override readonly name = 'CredentialsRejectedError'
 }
 
+/**
+ * What QQ's answer to one send request said, as far as an answer came. It
+ * holds no text of the message and no Sender or Group ID.
+ */
+export interface SendReceipt {
+  /** The HTTP status of QQ's answer; 0 when no answer arrived. */
+  httpStatus: number
+  /** QQ's `x-tps-trace-id`, which QQ's support asks for to look up a request. */
+  traceId?: string
+  /** The `code` or `err_code` QQ answered with, when it gave one. */
+  bizCode?: number
+  /** The ID QQ gave the message. */
+  messageId?: string
+  /** QQ's `ext_info.ref_idx` for the message: the index for quoting it. */
+  refIdx?: string
+  /** QQ's `audit_id`, which it hands out for a message held for review. */
+  auditId?: string
+}
+
+/** A send that did not end in a confirmed message, with what QQ's answer said, if one came. */
+export class SendError extends Error {
+  override readonly name: string = 'SendError'
+  constructor(
+    message: string,
+    readonly receipt?: SendReceipt,
+  ) {
+    super(message)
+  }
+}
+
 /** QQ answered that it did not take a message, or the request never reached it. Sending another form is safe. */
-export class SendRefusedError extends Error {
+export class SendRefusedError extends SendError {
   override readonly name = 'SendRefusedError'
+}
+
+/**
+ * QQ took a message, but its answer does not confirm that the message will be
+ * shown: it came without a message ID, with status 201 or 202, with a
+ * non-zero code, or with an `audit_id`. Sending it again could show it twice.
+ */
+export class SendUnconfirmedError extends SendError {
+  override readonly name = 'SendUnconfirmedError'
 }
 
 /** An attachment turned out larger than the most the caller would take. */

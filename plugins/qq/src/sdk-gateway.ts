@@ -14,7 +14,9 @@ import type { Credentials } from './credentials.ts'
 import {
   AttachmentTooLargeError,
   CredentialsRejectedError,
+  SendError,
   SendRefusedError,
+  SendUnconfirmedError,
   type Button,
   type ButtonPress,
   type GatewayEvents,
@@ -25,6 +27,7 @@ import {
   type OutboundFile,
   type PassiveReplyTarget,
   type QQGateway,
+  type SendReceipt,
 } from './gateway.ts'
 
 const USER_AGENT = 'claude-channel-qq/0.0.7'
@@ -203,6 +206,51 @@ export function refusedByQQ(error: unknown): boolean {
   return error.httpStatus >= 500 && error.bizCode !== undefined
 }
 
+/** QQ's answer to a send, as {@link readSendAnswer} reads it. */
+export interface SendAnswer {
+  /** Undefined when the SDK's status line was not seen. */
+  httpStatus?: number
+  traceId?: string
+  /** The parsed body. */
+  body: unknown
+}
+
+/**
+ * Reads QQ's 2xx answer to a send. It resolves with the message ID only when
+ * the answer confirms the message plainly, and otherwise rejects with
+ * {@link SendUnconfirmedError}: QQ's API guide says a 201 or 202 is an
+ * asynchronous success that comes with an error body, its codes 304023 and
+ * 304024 hold a message for review with an `audit_id`, and a message without
+ * an ID cannot be named or taken back.
+ */
+export function readSendAnswer({ httpStatus, traceId, body }: SendAnswer): SendReceipt & { messageId: string } {
+  const answer = (body && typeof body === 'object' ? body : {}) as Record<string, any>
+  const text = (value: unknown) => (typeof value === 'string' && value ? value : typeof value === 'number' ? String(value) : undefined)
+  const code = typeof answer.code === 'number' ? answer.code : typeof answer.err_code === 'number' ? answer.err_code : undefined
+  const receipt: SendReceipt = {
+    httpStatus: httpStatus ?? 0,
+    ...(traceId ? { traceId } : {}),
+    ...(code !== undefined ? { bizCode: code } : {}),
+    ...(text(answer.id) ? { messageId: text(answer.id) } : {}),
+    ...(text(answer.ext_info?.ref_idx) ? { refIdx: text(answer.ext_info?.ref_idx) } : {}),
+    ...(text(answer.audit_id ?? answer.data?.message_audit?.audit_id)
+      ? { auditId: text(answer.audit_id ?? answer.data?.message_audit?.audit_id) }
+      : {}),
+  }
+  const doubts: string[] = []
+  if (httpStatus === 201 || httpStatus === 202) doubts.push(`status ${httpStatus}`)
+  if (code) doubts.push(`code ${code}${typeof answer.message === 'string' ? ` (${answer.message.slice(0, 200)})` : ''}`)
+  if (receipt.auditId) doubts.push('an audit_id, which QQ gives a message it holds for review')
+  if (!receipt.messageId) doubts.push('no message ID')
+  if (doubts.length > 0) {
+    throw new SendUnconfirmedError(`QQ took the message but answered with ${doubts.join(', ')}`, receipt)
+  }
+  return { ...receipt, messageId: receipt.messageId! }
+}
+
+/** The SDK's info line for each answer: `[qqbot:api] <<< Status: 200 OK | TraceId: ...`. */
+const STATUS_LINE = /<<< Status: (\d+)(?:.*\| TraceId: (\S+))?/
+
 /**
  * Reads a body up to `maxBytes`, cancelling it as soon as more arrive, and
  * gives up after `timeoutMs` in all. `abort` is signalled on either, to stop
@@ -283,6 +331,8 @@ export function createSdkGateway({
          * {@link SendRefusedError} when QQ certainly did not act on it.
          */
         request: (method: string, path: string, body: unknown) => Promise<unknown>
+        /** Sends one message, with the same rejections as {@link QQGateway.send}. */
+        sendMessage: (path: string, body: unknown) => Promise<SendReceipt & { messageId: string }>
         /** Uploads a file too large for the direct upload, and returns QQ's reference to it. */
         uploadInParts: (chatId: string, file: OutboundFile) => Promise<string>
       }
@@ -413,6 +463,47 @@ export function createSdkGateway({
           throw refusedByQQ(error) ? new SendRefusedError(reason(error)) : new Error(reason(error))
         }
       }
+      /**
+       * Sends one message and reads QQ's answer to it. The SDK passes the
+       * status and `x-tps-trace-id` of an answer only to its logger, so each
+       * send gets a client of its own: the line that client's logger receives
+       * belongs to this request even when several are under way.
+       */
+      const sendMessage = async (path: string, body: unknown) => {
+        const reason = (error: unknown) => withoutSecrets(error instanceof Error ? error.message : String(error))
+        let token: string
+        try {
+          token = lastToken = await tokens.get()
+        } catch (error) {
+          throw new SendRefusedError(reason(error), { httpStatus: 0 })
+        }
+        const answer: { httpStatus?: number; traceId?: string } = {}
+        const client = new ApiClient({
+          userAgent: USER_AGENT,
+          logger: {
+            info: line => {
+              const status = STATUS_LINE.exec(line)
+              if (!status) return
+              answer.httpStatus = Number(status[1])
+              if (status[2]) answer.traceId = status[2]
+            },
+            // Failures arrive as the ApiError instead.
+            error: () => {},
+          },
+        })
+        let parsed: unknown
+        try {
+          parsed = await client.request(token, 'POST', path, body)
+        } catch (error) {
+          const receipt: SendReceipt = {
+            httpStatus: error instanceof ApiError ? error.httpStatus : (answer.httpStatus ?? 0),
+            ...(answer.traceId ? { traceId: answer.traceId } : {}),
+            ...(error instanceof ApiError && error.bizCode !== undefined ? { bizCode: error.bizCode } : {}),
+          }
+          throw refusedByQQ(error) ? new SendRefusedError(reason(error), receipt) : new SendError(reason(error), receipt)
+        }
+        return readSendAnswer({ ...answer, body: parsed })
+      }
       // The SDK's chunked upload asks its own token manager for a token; it is
       // handed this connection's source instead, so that one token is in use.
       const chunked = new ChunkedMediaApi(api, {
@@ -439,7 +530,7 @@ export function createSdkGateway({
           throw new Error(reason)
         }
       }
-      live = { abort, finished, request, uploadInParts }
+      live = { abort, finished, request, sendMessage, uploadInParts }
 
       try {
         await accepted
@@ -449,13 +540,12 @@ export function createSdkGateway({
       }
     },
 
-    async send(chatId: string, content: OutboundContent, answering?: PassiveReplyTarget): Promise<string> {
-      if (!live) throw new SendRefusedError('not connected to QQ')
-      const sent = (await live.request('POST', `${chatPath(chatId)}/messages`, {
+    async send(chatId: string, content: OutboundContent, answering?: PassiveReplyTarget) {
+      if (!live) throw new SendRefusedError('not connected to QQ', { httpStatus: 0 })
+      return live.sendMessage(`${chatPath(chatId)}/messages`, {
         ...messageBody(content),
         ...(answering ? { msg_id: answering.messageId, msg_seq: answering.sequence } : {}),
-      })) as { id?: string } | undefined
-      return sent?.id ?? ''
+      })
     },
 
     async showTyping(senderId: string, messageId: string): Promise<void> {

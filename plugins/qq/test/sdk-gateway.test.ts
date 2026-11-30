@@ -3,8 +3,8 @@ import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ApiError, type InboundMessage as SdkInboundMessage } from '@tencent-connect/qqbot-nodejs/protocol'
-import { AttachmentTooLargeError, SendRefusedError } from '../src/gateway.ts'
-import { createSdkGateway, messageBody, readableFaces, refusedByQQ, toButtonPress, toInboundMessage } from '../src/sdk-gateway.ts'
+import { AttachmentTooLargeError, SendError, SendRefusedError, SendUnconfirmedError } from '../src/gateway.ts'
+import { createSdkGateway, messageBody, readableFaces, readSendAnswer, refusedByQQ, toButtonPress, toInboundMessage } from '../src/sdk-gateway.ts'
 import { createSessionFile, sessionFile } from '../src/session-file.ts'
 import { removeAfterTest } from './cleanup.ts'
 import { credentials } from './start-channel.ts'
@@ -153,6 +153,44 @@ test('only an error QQ answered with counts as a refusal of the request', () => 
   expect(refusedByQQ(new ApiError(`Failed to read response [${path}]: aborted`, 400, path))).toBe(false)
   expect(refusedByQQ(new ApiError('调用发生异常，请稍候重试', 502, path))).toBe(false)
   expect(refusedByQQ(new Error('something else'))).toBe(false)
+})
+
+test('an answer with a message ID and status 200 confirms the message', () => {
+  expect(
+    readSendAnswer({ httpStatus: 200, traceId: 'trace-1', body: { id: 'ROBOT1.0_x', timestamp: 1, ext_info: { ref_idx: 'REFIDX_1' } } }),
+  ).toEqual({ httpStatus: 200, traceId: 'trace-1', messageId: 'ROBOT1.0_x', refIdx: 'REFIDX_1' })
+  // A zero code is no error.
+  expect(readSendAnswer({ httpStatus: 200, body: { id: 'ROBOT1.0_x', code: 0 } }).messageId).toBe('ROBOT1.0_x')
+})
+
+test('an answer that does not plainly confirm the message is unconfirmed, with what it said', () => {
+  const unconfirmed = (answer: Parameters<typeof readSendAnswer>[0]) => {
+    try {
+      readSendAnswer(answer)
+    } catch (error) {
+      expect(error).toBeInstanceOf(SendUnconfirmedError)
+      return error as SendUnconfirmedError
+    }
+    throw new Error('the answer was taken as confirmed')
+  }
+
+  const held = unconfirmed({
+    httpStatus: 202,
+    traceId: 'trace-2',
+    body: { code: 304023, message: 'push message is waiting for audit now', data: { message_audit: { audit_id: 'AUDIT1' } } },
+  })
+  expect(held.message).toBe(
+    'QQ took the message but answered with status 202, code 304023 (push message is waiting for audit now), ' +
+      'an audit_id, which QQ gives a message it holds for review, no message ID',
+  )
+  expect(held.receipt).toEqual({ httpStatus: 202, traceId: 'trace-2', bizCode: 304023, auditId: 'AUDIT1' })
+
+  expect(unconfirmed({ httpStatus: 200, body: {} }).message).toBe('QQ took the message but answered with no message ID')
+  expect(unconfirmed({ httpStatus: 200, body: { id: 'ROBOT1.0_x', err_code: 40054010 } }).receipt).toMatchObject({
+    messageId: 'ROBOT1.0_x',
+    bizCode: 40054010,
+  })
+  expect(unconfirmed({ httpStatus: 201, body: { id: 'ROBOT1.0_x' } }).message).toContain('status 201')
 })
 
 test('each kind of outbound content becomes the request fields QQ expects', () => {
@@ -413,3 +451,46 @@ test('when QQ will not resume the saved gateway session, the real gateway remove
     qq.stop()
   }
 }, 10_000)
+
+test("the real gateway reads the status and trace ID of QQ's answer to a send", async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'qq-sdk-session-'))
+  removeAfterTest(stateDir)
+  const session = createSessionFile({ stateDir, appId: credentials.appId, log: () => {} })
+  const qq = serveGateway((frame, send) => {
+    if (frame.op === OP_IDENTIFY) send(ready('new-session'))
+  })
+  const gateway = createSdkGateway({ log: () => {} })
+  try {
+    await gateway.connect(credentials, { onMessage() {}, onButton() {}, onLost() {} }, session)
+    const answers: Record<string, () => Response> = {
+      confirmed: () =>
+        Response.json({ id: 'ROBOT1.0_a', ext_info: { ref_idx: 'REFIDX_a' } }, { headers: { 'X-Tps-trace-ID': 'trace-a' } }),
+      held: () => Response.json({ code: 304023, message: 'waiting for audit' }, { status: 202, headers: { 'X-Tps-trace-ID': 'trace-b' } }),
+      refused: () => Response.json({ code: 304003, message: 'bad markdown' }, { status: 400, headers: { 'X-Tps-trace-ID': 'trace-c' } }),
+      lost: () => Response.json({ message: 'busy' }, { status: 503, headers: { 'X-Tps-trace-ID': 'trace-d' } }),
+    }
+    globalThis.fetch = (async (_url: string | URL, init?: RequestInit) =>
+      answers[JSON.parse(String(init?.body)).content as string]!()) as unknown as typeof fetch
+    const send = (text: string) => gateway.send('group:GROUP1', { type: 'text', text })
+    const failure = async (text: string) => send(text).then(() => undefined, error => error as SendError)
+
+    expect(await send('confirmed')).toEqual({ httpStatus: 200, traceId: 'trace-a', messageId: 'ROBOT1.0_a', refIdx: 'REFIDX_a' })
+
+    const held = await failure('held')
+    expect(held).toBeInstanceOf(SendUnconfirmedError)
+    expect(held?.receipt).toEqual({ httpStatus: 202, traceId: 'trace-b', bizCode: 304023 })
+
+    const refused = await failure('refused')
+    expect(refused).toBeInstanceOf(SendRefusedError)
+    expect(refused?.receipt).toEqual({ httpStatus: 400, traceId: 'trace-c', bizCode: 304003 })
+
+    // A 5xx QQ did not explain may have been acted on.
+    const lost = await failure('lost')
+    expect(lost).toBeInstanceOf(SendError)
+    expect(lost).not.toBeInstanceOf(SendRefusedError)
+    expect(lost?.receipt).toEqual({ httpStatus: 503, traceId: 'trace-d' })
+  } finally {
+    await gateway.close()
+    qq.stop()
+  }
+})

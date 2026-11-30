@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto'
 import { groupIdOf } from './chat-id.ts'
-import { SendRefusedError, type OutboundContent, type QQGateway } from './gateway.ts'
+import { SendError, SendRefusedError, SendUnconfirmedError, type OutboundContent, type QQGateway, type SendReceipt } from './gateway.ts'
+import { chatFields, type SentEntry } from './sent-log.ts'
 
 /**
  * QQ's documented limits on Passive replies in a Direct chat. The live check
@@ -27,6 +29,8 @@ const REMEMBERED_CHATS = 1000
 
 interface LatestInbound {
   messageId: string
+  /** Set for a group message: whether it mentioned the bot. */
+  mentionsBot?: boolean
   arrivedAt: number
   /** Passive replies tried against the message. QQ rejects a reused sequence number, so each try takes a new one. */
   attempts: number
@@ -43,12 +47,27 @@ interface LatestInbound {
  * It is not sent again, in any form, so that the Sender never gets it twice.
  */
 export class DeliveryUnknownError extends Error {
-  override readonly name = 'DeliveryUnknownError'
+  override readonly name: string = 'DeliveryUnknownError'
 }
+
+/** QQ took the message but did not confirm that it will be shown. It is not sent again either. */
+export class DeliveryUnconfirmedError extends DeliveryUnknownError {
+  override readonly name = 'DeliveryUnconfirmedError'
+}
+
+/** Ties the messages of one call to reply together in the sent log. */
+export interface DeliveryTag {
+  delivery: string
+  /** Which message of the call this is, from 1. */
+  part: number
+}
+
+/** A tag for a delivery of its own. */
+export const newDeliveryTag = (): DeliveryTag => ({ delivery: randomUUID().slice(0, 8), part: 1 })
 
 export interface ReplyPolicy {
   /** Records that a message arrived in a chat. The next messages to that chat are Passive replies to this one. */
-  noteInbound(chatId: string, messageId: string): void
+  noteInbound(chatId: string, messageId: string, mentionsBot?: boolean): void
   /**
    * Sends one message to a chat and resolves with its ID. `forms` holds the
    * same message in order of preference, such as Markdown and then plain text.
@@ -60,34 +79,82 @@ export interface ReplyPolicy {
    *
    * Rejects with every refusal named when nothing got through, and with
    * {@link DeliveryUnknownError}, without trying anything more, when QQ may
-   * have taken a try. Nothing is queued or tried again later.
+   * have taken a try: {@link DeliveryUnconfirmedError} when QQ answered that
+   * it took it without confirming it. Nothing is queued or tried again later.
+   *
+   * Each try is passed to `onTry` as a line of the sent log, under `tag`.
    */
-  deliver(chatId: string, forms: OutboundContent[]): Promise<string>
+  deliver(chatId: string, forms: OutboundContent[], tag?: DeliveryTag): Promise<string>
 }
 
-export function createReplyPolicy({ gateway, now }: { gateway: QQGateway; now: () => number }): ReplyPolicy {
+const outcomeOf = (error: unknown): SentEntry['outcome'] =>
+  error instanceof SendRefusedError ? 'refused' : error instanceof SendUnconfirmedError ? 'unconfirmed' : 'unknown'
+
+/** The sent log's fields for QQ's answer. */
+function answerFields(receipt: SendReceipt | undefined): Partial<SentEntry> {
+  if (!receipt) return {}
+  return {
+    http_status: receipt.httpStatus,
+    ...(receipt.bizCode !== undefined ? { biz_code: receipt.bizCode } : {}),
+    ...(receipt.messageId ? { message_id: receipt.messageId } : {}),
+    ...(receipt.refIdx ? { ref_idx: receipt.refIdx } : {}),
+    ...(receipt.traceId ? { trace_id: receipt.traceId } : {}),
+    ...(receipt.auditId ? { audit_id: receipt.auditId } : {}),
+  }
+}
+
+export function createReplyPolicy({
+  gateway,
+  now,
+  onTry = () => {},
+}: {
+  gateway: QQGateway
+  now: () => number
+  /** Receives one line of the sent log per try. It must not throw. */
+  onTry?: (entry: SentEntry) => void
+}): ReplyPolicy {
   const latest = new Map<string, LatestInbound>()
 
   return {
-    noteInbound(chatId, messageId) {
+    noteInbound(chatId, messageId, mentionsBot) {
       // Deleted first so that the chat moves to the end, which is the newest.
       latest.delete(chatId)
-      latest.set(chatId, { messageId, arrivedAt: now(), attempts: 0, used: 0 })
+      latest.set(chatId, { messageId, ...(mentionsBot !== undefined ? { mentionsBot } : {}), arrivedAt: now(), attempts: 0, used: 0 })
       if (latest.size > REMEMBERED_CHATS) latest.delete(latest.keys().next().value!)
     },
 
-    async deliver(chatId, forms) {
+    async deliver(chatId, forms, { delivery, part } = newDeliveryTag()) {
       const refusals: string[] = []
+      let tries = 0
       /** Resolves with the message ID, or with undefined when QQ refused it. */
       const attempt = async (content: OutboundContent, answering?: LatestInbound): Promise<string | undefined> => {
         const mode = answering ? 'Passive reply' : 'Proactive message'
+        const target = answering && { messageId: answering.messageId, sequence: ++answering.attempts }
+        const line: SentEntry = {
+          ts: new Date(now()).toISOString(),
+          delivery,
+          part,
+          try: ++tries,
+          ...chatFields(chatId),
+          format: content.type,
+          mode: target ? 'passive' : 'proactive',
+          ...(target ? { answering: target.messageId, sequence: target.sequence } : {}),
+          ...(answering?.mentionsBot !== undefined ? { answering_mentioned: answering.mentionsBot } : {}),
+          quoting: content.type !== 'media' && content.quoting !== undefined,
+          outcome: 'unknown',
+        }
         try {
-          const target = answering && { messageId: answering.messageId, sequence: ++answering.attempts }
-          return await gateway.send(chatId, content, target)
+          const receipt = await gateway.send(chatId, content, target)
+          onTry({ ...line, outcome: 'sent', ...answerFields(receipt) })
+          return receipt.messageId
         } catch (error) {
+          onTry({ ...line, outcome: outcomeOf(error), ...answerFields(error instanceof SendError ? error.receipt : undefined) })
           const reason = `${mode} as ${content.type}: ${error instanceof Error ? error.message : String(error)}`
           if (!(error instanceof SendRefusedError)) {
             const before = refusals.length > 0 ? `, after ${refusals.join('; ')}` : ''
+            if (error instanceof SendUnconfirmedError) {
+              throw new DeliveryUnconfirmedError(`QQ took the message without confirming it will be shown (${reason}${before})`)
+            }
             throw new DeliveryUnknownError(`QQ may or may not have taken the message (${reason}${before})`)
           }
           refusals.push(reason)

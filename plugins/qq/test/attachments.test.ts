@@ -109,6 +109,7 @@ test('a hostile file name cannot place an attachment outside the inbox', async (
     'inbox',
     'received.jsonl',
     'recent-message-ids.json',
+    'sent.jsonl',
     'session.json',
   ])
   expect(readFileSync(join(stateDir, '.env'), 'utf8')).not.toContain('hostile')

@@ -47,3 +47,7 @@ _Avoid_: session (unqualified), connection
 **Received log**:
 The file in the state directory with one line for each message the Channel passed on to the Claude Code session, kept for 7 days.
 _Avoid_: inbox (that is the directory of downloaded attachments), history
+
+**Sent log**:
+The file in the state directory with one line for each request to send a message and what QQ answered to it, without the text or any Sender or Group ID, kept for 7 days. QQ answering that it took a message does not show that anyone saw it.
+_Avoid_: outbox, history

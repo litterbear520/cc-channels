@@ -18,8 +18,9 @@ import {
   type Verdict,
 } from './permission.ts'
 import { createReceivedLog } from './received-log.ts'
-import { createReplyPolicy, DeliveryUnknownError } from './reply-policy.ts'
+import { createReplyPolicy, DeliveryUnconfirmedError, DeliveryUnknownError, newDeliveryTag } from './reply-policy.ts'
 import { createSeenMessages } from './seen-messages.ts'
+import { createSentLog } from './sent-log.ts'
 import { createSessionFile } from './session-file.ts'
 
 export interface Channel {
@@ -31,7 +32,7 @@ export interface Channel {
 
 export interface ChannelOptions {
   gateway: QQGateway
-  /** Directory holding the credentials, the access file, the gateway session and the received log. */
+  /** Directory holding the credentials, the access file, the gateway session, the received log and the sent log. */
   stateDir: string
   /** Receives one line per event worth a trace. Never given a secret. */
   log?: (line: string) => void
@@ -43,7 +44,7 @@ export interface ChannelOptions {
   approvalPollMs?: number
   /** How long after answering the first tools/list Claude Code is taken to listen for Channel events. */
   listeningDelayMs?: number
-  /** How often the received log is cut back to its last seven days, besides at startup. */
+  /** How often the received log and the sent log are cut back to their last seven days, besides at startup. */
   receivedLogPruneMs?: number
 }
 
@@ -96,7 +97,7 @@ export const RECALL_WINDOW_MS = 2 * 60 * 1000
 /** How many of the messages reply sent, and of the inbound messages that can be quoted, are kept in memory. */
 const REMEMBERED_MESSAGE_IDS = 1000
 
-/** The received log is cut back once a day, and at startup. */
+/** The received log and the sent log are cut back once a day, and at startup. */
 const RECEIVED_LOG_PRUNE_MS = 24 * 60 * 60 * 1000
 
 // Text sent to people in QQ is Chinese and plain text.
@@ -117,8 +118,9 @@ const TOOLS = [
         'it is the Sender\'s sender_id. You can write first, with no message to answer. The text is sent ' +
       `as Markdown, and text over ${MAX_MESSAGE_LENGTH} characters is split into several messages. Local files ` +
       'can be attached with files. Returns the ' +
-      'IDs of the messages sent, or an error saying why QQ did not take them; nothing is retried later. ' +
-      'An error saying a message may or may not have arrived means QQ\'s answer was lost: ask the person ' +
+      'IDs of the messages QQ confirmed, or an error saying why QQ did not take them; nothing is retried later. ' +
+      'A confirmed message is one QQ took, not one the person has seen. An error saying a message may or may ' +
+      'not have arrived, or that QQ did not confirm it will be shown, means it may be missing: ask the person ' +
       'whether it came before sending it again.',
     inputSchema: {
       type: 'object',
@@ -293,15 +295,29 @@ export function createChannel({
     })
   }
 
-  const replies = createReplyPolicy({ gateway, now })
+  const sentLog = createSentLog({ stateDir, now })
+  const replies = createReplyPolicy({
+    gateway,
+    now,
+    onTry: entry => {
+      try {
+        sentLog.append(entry)
+      } catch (error) {
+        // The sent log is for troubleshooting; the message goes on all the same.
+        log(`could not write a send to the sent log: ${scrub(error)}`)
+      }
+    },
+  })
   const inbox = createInbox({ gateway, stateDir, now })
   const seenMessages = createSeenMessages({ stateDir, log })
   const receivedLog = createReceivedLog({ stateDir, now })
-  function pruneReceivedLog(): void {
-    try {
-      receivedLog.prune()
-    } catch (error) {
-      log(`could not remove the old lines of the received log: ${scrub(error)}`)
+  function pruneLogs(): void {
+    for (const [name, file] of [['received log', receivedLog], ['sent log', sentLog]] as const) {
+      try {
+        file.prune()
+      } catch (error) {
+        log(`could not remove the old lines of the ${name}: ${scrub(error)}`)
+      }
     }
   }
 
@@ -427,21 +443,30 @@ export function createChannel({
     // Text that is only whitespace would arrive as an empty message.
     const chunks = text.trim() ? splitText(text) : []
     // Each part is one QQ message: the text in order, then the files in order.
+    const { delivery } = newDeliveryTag()
     const parts = [
       ...chunks.map((chunk, index) => ({
         label: chunks.length === 1 ? 'the text' : `part ${index + 1} of ${chunks.length} of the text`,
         send: () => {
           // Only the first message of a long answer carries the quote.
           const quote = index === 0 && quoting ? { quoting } : {}
-          return replies.deliver(chatId, [
-            { type: 'markdown', text: chunk, ...quote },
-            { type: 'text', text: chunk, ...quote },
-          ])
+          return replies.deliver(
+            chatId,
+            [
+              { type: 'markdown', text: chunk, ...quote },
+              { type: 'text', text: chunk, ...quote },
+            ],
+            { delivery, part: index + 1 },
+          )
         },
       })),
-      ...files.map(file => ({
+      ...files.map((file, index) => ({
         label: file.name,
-        send: async () => replies.deliver(chatId, [{ type: 'media', fileInfo: await gateway.upload(chatId, file) }]),
+        send: async () =>
+          replies.deliver(chatId, [{ type: 'media', fileInfo: await gateway.upload(chatId, file) }], {
+            delivery,
+            part: chunks.length + index + 1,
+          }),
       })),
     ]
     if (parts.length === 0) throw new Error('there is no text and no file to send')
@@ -456,6 +481,12 @@ export function createChannel({
         const before = sentIds.length > 0 ? `, after ${describeSent(sentIds)}` : ''
         const rest = parts.length - sentIds.length - 1
         const after = rest > 0 ? `; the ${rest} ${rest === 1 ? 'message' : 'messages'} after it were not tried` : ''
+        if (error instanceof DeliveryUnconfirmedError) {
+          throw new Error(
+            `${part.label} reached QQ, but QQ did not confirm that it will be shown${before}: ${scrub(error)}; ` +
+              `it was not sent again, so ask the person whether it came${after}`,
+          )
+        }
         if (error instanceof DeliveryUnknownError) {
           throw new Error(
             `${part.label} may or may not have arrived${before}: ${scrub(error)}; it was not sent again, ` +
@@ -539,7 +570,7 @@ export function createChannel({
     const chatId = group ? groupChatId(group.id) : message.senderId
     const decision = decide(stateDir, { senderId: message.senderId, ...(group ? { group } : {}) }, now(), newPairingCode)
     if (decision.action === 'drop') return
-    replies.noteInbound(chatId, message.messageId)
+    replies.noteInbound(chatId, message.messageId, group?.mentionsBot)
     if (decision.action === 'pair') {
       const text = (group ? groupPairingText : pairingText)(decision.code, decision.reminder)
       await replies.deliver(chatId, plain(text))
@@ -691,8 +722,8 @@ export function createChannel({
   return {
     async start(transport) {
       await mcp.connect(transport)
-      pruneReceivedLog()
-      receivedLogPrune = setInterval(pruneReceivedLog, receivedLogPruneMs)
+      pruneLogs()
+      receivedLogPrune = setInterval(pruneLogs, receivedLogPruneMs)
       // Not awaited: Claude Code must not wait on QQ to finish its handshake.
       void connectToQQ().catch(reportingFailed)
     },

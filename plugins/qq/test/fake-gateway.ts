@@ -11,6 +11,7 @@ import {
   type OutboundFile,
   type PassiveReplyTarget,
   type QQGateway,
+  type SendReceipt,
 } from '../src/gateway.ts'
 
 /** One message the Channel asked QQ to send. */
@@ -123,7 +124,14 @@ export class FakeQQGateway implements QQGateway {
     this.events?.onLost(error)
   }
 
-  async send(chatId: string, content: OutboundContent, answering?: PassiveReplyTarget): Promise<string> {
+  /** Set to change what QQ answers to a message it accepts. */
+  answer: (attempt: SendAttempt, id: string) => SendReceipt & { messageId: string } = (_attempt, id) => ({
+    httpStatus: 200,
+    traceId: `trace-${id}`,
+    messageId: id,
+  })
+
+  async send(chatId: string, content: OutboundContent, answering?: PassiveReplyTarget): Promise<SendReceipt & { messageId: string }> {
     const attempt: SendAttempt = {
       chatId,
       content,
@@ -135,7 +143,7 @@ export class FakeQQGateway implements QQGateway {
     if (failure) throw failure
     const id = `sent-${this.sent.length + 1}`
     this.sent.push({ ...attempt, id })
-    return id
+    return this.answer(attempt, id)
   }
 
   async upload(chatId: string, file: OutboundFile): Promise<string> {

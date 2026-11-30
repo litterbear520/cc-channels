@@ -95,6 +95,10 @@ Needs a QQ group the bot can join, and for steps 30 and 31 a second member who i
 - [ ] 38. Send the bot an image, then quote it with a few words. The session shows `[image]` in the block quote, `attachment_count="1"`, and a `quoted:` entry in `attachments`. Ask Claude to look at it: it downloads the image and describes it. Check a Direct chat and a group.
 - [ ] 39. Ask Claude to send an image, then quote Claude's image with a few words. Either the session shows it as in step 38, or the block quote reads `[image] (not downloadable: QQ sent no address)` and the server's log has a line about an attachment without an address. Record which: it tells whether QQ gives an address for the bot's own image. In both cases `received.jsonl` has the line with the same text.
 
+### Sent log
+
+- [ ] 40. After Claude answers in a Direct chat and in a group, `~/.claude/channels/qq/sent.jsonl` has a line for each answer with `outcome` `sent`, `http_status` 200, a `trace_id`, and the `message_id` that `reply` returned. The group's line has `answering_mentioned` set to whether the answered message mentioned the bot. `ls -l` shows mode `-rw-------`, and the file holds neither the text nor the Sender's or the group's ID.
+
 ## Record of runs
 
 ### 2026-11-11, partial
