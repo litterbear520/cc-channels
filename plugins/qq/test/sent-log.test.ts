@@ -100,6 +100,24 @@ test('every try at one answer shares a delivery, and each message of it has its 
   expect(lines.every(line => line.answering_mentioned === undefined)).toBe(true)
 })
 
+test('the sent log shows that only a plain-text answer carries the quote reply_to asked for', async () => {
+  const { gateway, stateDir, callTool } = await startWithPairedSender('SENDER1')
+  const question = { ...messageFrom('SENDER1', 'which one?'), quoteRef: 'REFIDX_question' }
+  gateway.receive(question)
+  await settle()
+  writeFileSync(sentLogFile(stateDir), '')
+
+  await callTool('reply', { chat_id: 'SENDER1', reply_to: question.messageId, text: 'this one' })
+  gateway.refuse = attempt => (attempt.content.type === 'markdown' ? new SendRefusedError('markdown not allowed') : undefined)
+  await callTool('reply', { chat_id: 'SENDER1', reply_to: question.messageId, text: 'that one' })
+
+  expect(sentLines(stateDir).map(line => [line.format, line.outcome, line.quoting])).toEqual([
+    ['markdown', 'sent', false],
+    ['markdown', 'refused', false],
+    ['text', 'sent', true],
+  ])
+})
+
 test('two answers get different deliveries', async () => {
   const { stateDir, callTool } = await startWithPairedSender('SENDER1')
   writeFileSync(sentLogFile(stateDir), '')

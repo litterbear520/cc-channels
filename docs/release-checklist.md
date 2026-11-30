@@ -44,6 +44,7 @@ Start from a state in which the Sender is not on the allowlist (`/qq:access remo
 - [ ] 11. A text message from the paired Sender appears in the session as a `qq` channel message.
 - [ ] 12. Claude answers with the `reply` tool, and the answer appears in the Direct chat with its Markdown rendered (try bold, a list, and a code block).
 - [ ] 13. Ask for an answer of more than 2000 characters. It arrives as several messages, in order, with nothing missing.
+- [ ] 13a. Ask Claude to answer an earlier message with `reply_to`, in a Direct chat and in a group. The answer shows once in both phone and desktop QQ, with its Markdown rendered and without a quote.
 
 ### Attachments both ways
 

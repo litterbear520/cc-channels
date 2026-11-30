@@ -154,10 +154,15 @@ export interface InboundAttachment {
   size?: number
 }
 
-/** What one outbound message carries. QQ renders `markdown` and shows `text` as written. */
+/**
+ * What one outbound message carries. QQ renders `markdown` and shows `text` as
+ * written. Only `text` can quote: desktop QQ showed a Markdown message that
+ * quoted another three times over (2026-11-30), and the official SDK leaves
+ * the quote off Markdown too.
+ */
 export type OutboundContent =
   | { type: 'text'; text: string; quoting?: QuoteRef }
-  | { type: 'markdown'; text: string; quoting?: QuoteRef; buttons?: Button[] }
+  | { type: 'markdown'; text: string; buttons?: Button[] }
   /** A file uploaded earlier with `upload`, named by the reference QQ returned for it. */
   | { type: 'media'; fileInfo: string }
 

@@ -58,7 +58,6 @@ export function messageBody(content: OutboundContent): Record<string, unknown> {
       return {
         msg_type: 2,
         markdown: { content: content.text },
-        ...quote(content.quoting),
         ...(content.buttons?.length ? { keyboard: keyboard(content.buttons) } : {}),
       }
     case 'media':

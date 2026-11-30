@@ -195,9 +195,10 @@ test('an answer that does not plainly confirm the message is unconfirmed, with w
 
 test('each kind of outbound content becomes the request fields QQ expects', () => {
   expect(messageBody({ type: 'text', text: 'hi' })).toEqual({ msg_type: 0, content: 'hi' })
-  expect(messageBody({ type: 'markdown', text: '**hi**', quoting: 'REFIDX_1' })).toEqual({
-    msg_type: 2,
-    markdown: { content: '**hi**' },
+  expect(messageBody({ type: 'markdown', text: '**hi**' })).toEqual({ msg_type: 2, markdown: { content: '**hi**' } })
+  expect(messageBody({ type: 'text', text: 'hi', quoting: 'REFIDX_1' })).toEqual({
+    msg_type: 0,
+    content: 'hi',
     message_reference: { message_id: 'REFIDX_1' },
   })
   expect(messageBody({ type: 'media', fileInfo: 'info' })).toEqual({ msg_type: 7, media: { file_info: 'info' } })

@@ -140,7 +140,7 @@ export function createReplyPolicy({
           mode: target ? 'passive' : 'proactive',
           ...(target ? { answering: target.messageId, sequence: target.sequence } : {}),
           ...(answering?.mentionsBot !== undefined ? { answering_mentioned: answering.mentionsBot } : {}),
-          quoting: content.type !== 'media' && content.quoting !== undefined,
+          quoting: content.type === 'text' && content.quoting !== undefined,
           outcome: 'unknown',
         }
         try {
