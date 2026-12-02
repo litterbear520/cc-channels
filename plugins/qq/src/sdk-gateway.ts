@@ -30,7 +30,7 @@ import {
   type SendReceipt,
 } from './gateway.ts'
 
-const USER_AGENT = 'claude-channel-qq/0.0.10'
+const USER_AGENT = 'claude-channel-qq/0.0.11'
 /** The group-and-direct-chat event group. Subscribing to it needs no approval from QQ. */
 const GROUP_AND_DIRECT_CHAT_INTENT = 1 << 25
 /** Button presses. Subscribing to it needs no approval from QQ either. */
