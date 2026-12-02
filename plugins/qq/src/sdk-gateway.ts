@@ -174,6 +174,11 @@ function toAttachment(attachment: SdkAttachment): InboundAttachment {
     contentType: attachment.content_type,
     ...(attachment.filename ? { name: attachment.filename } : {}),
     ...(attachment.size !== undefined ? { size: attachment.size } : {}),
+    ...(attachment.asr_refer_text?.trim() ? { transcript: attachment.asr_refer_text.trim() } : {}),
+    // Tencent's own OpenClaw plugin adds the scheme to a WAV address that starts with `//`.
+    ...(attachment.voice_wav_url
+      ? { wavUrl: attachment.voice_wav_url.startsWith('//') ? `https:${attachment.voice_wav_url}` : attachment.voice_wav_url }
+      : {}),
   }
 }
 

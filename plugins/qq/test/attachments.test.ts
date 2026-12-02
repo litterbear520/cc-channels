@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { InboundAttachment } from '../src/gateway.ts'
+import { receivedLogFile } from '../src/received-log.ts'
 import { messageFrom, settle, startWithPairedSender } from './start-channel.ts'
 
 const text = (value: string) => new TextEncoder().encode(value)
@@ -224,4 +225,102 @@ test('downloads in the same millisecond of files with one name never overwrite e
   const paths = results.map(result => pathsIn(result.text)[0]!)
   expect(new Set(paths).size).toBe(3)
   expect(paths.map(path => readFileSync(path, 'utf8'))).toEqual(['first file', 'second file', 'first file'])
+})
+
+/** A voice message as QQ sends it: the recording in SILK under an `.amr` name, with QQ's WAV and speech recognition. */
+const voice: InboundAttachment = {
+  url: 'https://qq.example/download?fileid=3',
+  contentType: 'voice',
+  name: '0123456789abcdef0123456789abcdef.amr',
+  size: 19383,
+  transcript: '明天上午十点提醒我开会',
+  wavUrl: 'https://qq.example/download?fileid=3&wav=1',
+}
+
+test('a voice message reads as what QQ heard in it', async () => {
+  const { gateway, events } = await startWithPairedSender('SENDER1')
+
+  gateway.receive({ ...messageFrom('SENDER1', ''), attachments: [voice] })
+  gateway.receive({ ...messageFrom('SENDER1', 'and also'), attachments: [voice] })
+  await settle()
+
+  expect(events[0]!.content).toBe('[voice: 明天上午十点提醒我开会]')
+  expect(events[1]!.content).toBe('and also\n[voice: 明天上午十点提醒我开会]')
+  expect(events[0]!.meta!.attachment_count).toBe('1')
+})
+
+test('a voice message QQ heard nothing in reads as an attachment, and downloads as SILK', async () => {
+  const { gateway, events, callTool } = await startWithPairedSender('SENDER1')
+  const unheard: InboundAttachment = { url: voice.url, contentType: 'voice', name: voice.name, size: voice.size }
+  gateway.downloadable.set(unheard.url, text('silk bytes'))
+  const message = { ...messageFrom('SENDER1', ''), attachments: [unheard] }
+  gateway.receive(message)
+  await settle()
+
+  expect(events[0]!.content).toBe('(attachment)')
+  expect(events[0]!.meta!.attachments).toContain('.amr (voice, 19KB)')
+  const result = await callTool('download_attachment', { chat_id: 'SENDER1', message_id: message.messageId })
+  expect(pathsIn(result.text)[0]).toEndWith('.amr')
+})
+
+test('a voice message QQ converted is listed, logged and downloaded as WAV', async () => {
+  const { gateway, events, callTool, stateDir } = await startWithPairedSender('SENDER1')
+  gateway.downloadable.set(voice.url, text('silk bytes'))
+  gateway.downloadable.set(voice.wavUrl!, text('wav bytes'))
+  const message = { ...messageFrom('SENDER1', ''), attachments: [voice] }
+  gateway.receive(message)
+  await settle()
+
+  // QQ's size is that of the SILK recording, so none is given for the WAV.
+  expect(events[0]!.meta!.attachments).toBe('0123456789abcdef0123456789abcdef.wav (voice)')
+  expect(JSON.parse(readFileSync(receivedLogFile(stateDir), 'utf8')).attachments).toEqual(['0123456789abcdef0123456789abcdef.wav'])
+  const result = await callTool('download_attachment', { chat_id: 'SENDER1', message_id: message.messageId })
+  const [path] = pathsIn(result.text)
+  expect(path).toEndWith('0123456789abcdef0123456789abcdef.wav')
+  expect(readFileSync(path!, 'utf8')).toBe('wav bytes')
+})
+
+test('a quoted voice message shows what QQ heard in it', async () => {
+  const { gateway, events } = await startWithPairedSender('SENDER1')
+
+  gateway.receive({ ...messageFrom('SENDER1', 'change it to eleven'), quoted: { text: '', attachments: [voice] } })
+  await settle()
+
+  expect(events[0]!.content).toBe('> [voice: 明天上午十点提醒我开会]\n\nchange it to eleven')
+})
+
+test('a voice message whose WAV cannot be had downloads as the recording QQ sent', async () => {
+  const { gateway, callTool } = await startWithPairedSender('SENDER1')
+  gateway.downloadable.set(voice.url, text('silk bytes'))
+  const message = { ...messageFrom('SENDER1', ''), attachments: [voice] }
+  gateway.receive(message)
+  await settle()
+
+  const result = await callTool('download_attachment', { chat_id: 'SENDER1', message_id: message.messageId })
+
+  const [path] = pathsIn(result.text)
+  expect(path).toEndWith('0123456789abcdef0123456789abcdef.amr')
+  expect(readFileSync(path!, 'utf8')).toBe('silk bytes')
+})
+
+test('a voice message that cannot be had at either address says what happened to both', async () => {
+  const { gateway, callTool } = await startWithPairedSender('SENDER1')
+  const message = { ...messageFrom('SENDER1', ''), attachments: [voice] }
+  gateway.receive(message)
+  await settle()
+
+  const result = await callTool('download_attachment', { chat_id: 'SENDER1', message_id: message.messageId })
+
+  expect(result.isError).toBe(true)
+  expect(result.text).toContain('.wav')
+  expect(result.text).toContain('the recording itself: 0123456789abcdef0123456789abcdef.amr')
+})
+
+test('an attachment with a transcript reads as a voice message, whatever type QQ gives it', async () => {
+  const { gateway, events } = await startWithPairedSender('SENDER1')
+
+  gateway.receive({ ...messageFrom('SENDER1', ''), attachments: [{ ...voice, contentType: 'application/octet-stream' }] })
+  await settle()
+
+  expect(events[0]!.content).toBe('[voice: 明天上午十点提醒我开会]')
 })

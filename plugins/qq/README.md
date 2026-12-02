@@ -128,6 +128,8 @@ Attachments are **not** auto-downloaded. The `<channel>` notification lists each
 
 Only recent messages can be fetched this way, and none from before a restart: QQ cannot be asked for a past message, so the server keeps the attachment references in memory.
 
+A voice message reads as `[voice: …]` with the text QQ's speech recognition heard in it (`asr_refer_text`), so Claude can follow it without downloading anything. QQ calls that text a reference result, and it can be wrong, so a voice message never answers a permission prompt. When QQ heard nothing, the message reads `(attachment)`. QQ sends the recording in SILK under an `.amr` name; when QQ also converted it to WAV (`voice_wav_url`), it is listed and downloaded as `.wav`, without QQ's size, which is that of the SILK file. When the WAV cannot be downloaded, the SILK recording is downloaded instead.
+
 Outbound, a `.png`, `.jpg`, `.jpeg` or `.gif` is shown as an image, a GIF animated; anything else arrives as a file. A file over 5 MB goes through QQ's chunked upload, which takes a few seconds longer; one over 25 MB is refused. Files in the state directory other than the inbox, such as `.env`, are never sent.
 
 ## Permission prompts

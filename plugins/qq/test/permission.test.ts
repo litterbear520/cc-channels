@@ -279,6 +279,19 @@ test('under the disabled policy nobody is asked, because an answer would be drop
   expect(gateway.sent).toHaveLength(0)
 })
 
+test('a spoken "yes <id>" is not a verdict: speech recognition can mishear', async () => {
+  const { gateway, events, verdicts } = await startWithPrompt()
+
+  gateway.receive({
+    ...messageFrom('SENDER1', ''),
+    attachments: [{ url: 'https://qq.example/download?fileid=1', contentType: 'voice', transcript: 'yes abcde' }],
+  })
+  await settle()
+
+  expect(verdicts).toHaveLength(0)
+  expect(events[0]!.content).toBe('[voice: yes abcde]')
+})
+
 test('an answer that carries an attachment is passed on whole, so the attachment is not lost', async () => {
   const { gateway, events, verdicts } = await startWithPrompt()
 

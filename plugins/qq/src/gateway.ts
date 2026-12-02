@@ -152,6 +152,16 @@ export interface InboundAttachment {
   name?: string
   /** Size in bytes, when QQ reports it. */
   size?: number
+  /**
+   * For a voice message: QQ's own speech recognition of it (`asr_refer_text`),
+   * when QQ sends one. QQ calls it a reference result, so it can be wrong.
+   */
+  transcript?: string
+  /**
+   * For a voice message: the same recording converted by QQ to WAV
+   * (`voice_wav_url`). `url` holds it in SILK, which few tools can open.
+   */
+  wavUrl?: string
 }
 
 /**

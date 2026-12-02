@@ -6,7 +6,7 @@ import { groupChatId, groupIdOf } from './chat-id.ts'
 import { MAX_MESSAGE_LENGTH, splitText } from './chunk.ts'
 import { readCredentials } from './credentials.ts'
 import { CredentialsRejectedError, type ButtonPress, type InboundMessage, type OutboundContent, type OutboundFile, type QQGateway, type QuoteRef } from './gateway.ts'
-import { attachmentPlaceholder, createInbox, describeAttachments, safeFileName } from './inbox.ts'
+import { attachmentPlaceholder, createInbox, describeAttachments, listedName } from './inbox.ts'
 import { readFilesToSend } from './outbound-files.ts'
 import {
   parseButtonVerdict,
@@ -64,7 +64,8 @@ const INSTRUCTIONS = [
     'download_attachment with the tag\'s chat_id and message_id to save them locally, then read the paths it ' +
     'returns. Only recent messages can be fetched this way, and none from before a restart. Entries marked ' +
     '"quoted:" in attachments are the images and files of the quoted message; they download with this ' +
-    'message\'s message_id.',
+    'message\'s message_id. A voice message reads [voice: …] with what QQ\'s speech recognition heard in ' +
+    'it, which can be wrong; download_attachment saves the recording itself, as WAV when QQ converted it.',
   'When a tool call needs approval, the prompt is also sent to QQ, and the person can answer there or in ' +
     'the terminal. Their answer is handled for you and never arrives as a message.',
   'When the person quotes an earlier message, the tag has quoting="true" and its text begins with the ' +
@@ -596,8 +597,10 @@ export function createChannel({
         .catch(error => log(`could not acknowledge a permission answer: ${scrub(error)}`))
       return
     }
+    // A voice message has no text of its own; what QQ heard in it is the nearest thing.
+    const heard = message.attachments.filter(attachment => attachment.transcript).map(attachmentPlaceholder)
     // An image or a file sent alone has no text, and an event needs some.
-    const content = quotedPrefix(message) + (message.text || '(attachment)')
+    const content = quotedPrefix(message) + ([message.text, ...heard].filter(Boolean).join('\n') || '(attachment)')
     // QQ has no history lookup, so the images and files of a quoted message can only be had now.
     const quotedAttachments = (message.quoted?.attachments ?? []).filter(attachment => attachment.url)
     const unreachable = (message.quoted?.attachments.length ?? 0) - quotedAttachments.length
@@ -613,8 +616,8 @@ export function createChannel({
         ts: message.timestamp,
         text: content,
         attachments: [
-          ...message.attachments.map(attachment => safeFileName(attachment.name)),
-          ...quotedAttachments.map(attachment => `quoted: ${safeFileName(attachment.name)}`),
+          ...message.attachments.map(listedName),
+          ...quotedAttachments.map(attachment => `quoted: ${listedName(attachment)}`),
         ],
       })
     } catch (error) {

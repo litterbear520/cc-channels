@@ -71,11 +71,11 @@ export function createInbox({
       // One that fails leaves the others to download: a quoted message's address, being older, is likelier to have expired.
       const failures: string[] = []
       for (const [index, attachment] of message.attachments.entries()) {
-        const name = safeFileName(attachment.name)
+        const at = (name: string) => join(dir, `${prefix}-${index + 1}-${name}`)
         try {
-          paths.push(await save(attachment, join(dir, `${prefix}-${index + 1}-${name}`), name))
+          paths.push(await saveAttachment(attachment, at))
         } catch (error) {
-          failures.push(error instanceof Error ? error.message : String(error))
+          failures.push(errorText(error))
         }
       }
       if (paths.length === 0) throw new Error(failures.join('; '))
@@ -83,14 +83,34 @@ export function createInbox({
     },
   }
 
-  async function save(attachment: InboundAttachment, path: string, name: string): Promise<string> {
+  /**
+   * Saves the WAV QQ converted a voice message to, or the attachment itself
+   * when there is none or it cannot be had: the recording is still of use.
+   */
+  async function saveAttachment(attachment: InboundAttachment, at: (name: string) => string): Promise<string> {
+    const name = safeFileName(attachment.name)
+    if (!attachment.wavUrl) return save(attachment.url, attachment.size, at(name), name)
+    const wavName = listedName(attachment)
+    try {
+      // QQ's size is that of the SILK recording, so it does not apply to the WAV.
+      return await save(attachment.wavUrl, undefined, at(wavName), wavName)
+    } catch (wavError) {
+      try {
+        return await save(attachment.url, attachment.size, at(name), name)
+      } catch (error) {
+        throw new Error(`${errorText(wavError)}; the recording itself: ${errorText(error)}`)
+      }
+    }
+  }
+
+  async function save(url: string, size: number | undefined, path: string, name: string): Promise<string> {
     // QQ's figure saves a download that would be refused; the gateway counts the bytes, as QQ does not always give one.
-    if ((attachment.size ?? 0) > MAX_DOWNLOAD_BYTES) throw tooLarge(name)
+    if ((size ?? 0) > MAX_DOWNLOAD_BYTES) throw tooLarge(name)
     let bytes: Uint8Array
     try {
-      bytes = await gateway.download(attachment.url, MAX_DOWNLOAD_BYTES)
+      bytes = await gateway.download(url, MAX_DOWNLOAD_BYTES)
     } catch (error) {
-      throw error instanceof AttachmentTooLargeError ? tooLarge(name) : new Error(`${name}: ${error instanceof Error ? error.message : String(error)}`)
+      throw error instanceof AttachmentTooLargeError ? tooLarge(name) : new Error(`${name}: ${errorText(error)}`)
     }
     if (bytes.byteLength > MAX_DOWNLOAD_BYTES) throw tooLarge(name)
     // The prefix keeps two attachments with one name apart; the name itself can no longer leave the directory.
@@ -100,6 +120,8 @@ export function createInbox({
     return path
   }
 }
+
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 const tooLarge = (name: string) =>
   new Error(`${name} is over 25 MB, the most the Channel downloads; ask the Sender for another way to get it`)
@@ -119,6 +141,16 @@ export function safeFileName(name: string | undefined): string {
 }
 
 /**
+ * The name an attachment is listed and saved under. A voice message QQ also
+ * converted is fetched as WAV, which more tools can open than the SILK
+ * recording QQ names `.amr`, so its name says `.wav`.
+ */
+export function listedName(attachment: InboundAttachment): string {
+  const name = safeFileName(attachment.name)
+  return attachment.wavUrl ? `${name.replace(/\.[^.]*$/, '')}.wav` : name
+}
+
+/**
  * The two meta values that tell Claude what a message carries, without
  * downloading anything. Those of the message it quoted come last, marked
  * `quoted:`, in the order download_attachment saves them.
@@ -128,9 +160,11 @@ export function describeAttachments(
   quoted: InboundAttachment[] = [],
 ): { attachment_count: string; attachments: string } {
   const describe = (attachment: InboundAttachment) => {
-    const size = attachment.size === undefined ? '' : `, ${Math.max(1, Math.round(attachment.size / 1024))}KB`
+    // QQ's size is that of the SILK recording, not of the WAV that is downloaded instead.
+    const size =
+      attachment.size === undefined || attachment.wavUrl ? '' : `, ${Math.max(1, Math.round(attachment.size / 1024))}KB`
     // The name is the Sender's text; the safe form keeps it from breaking out of the tag.
-    return `${safeFileName(attachment.name)} (${attachment.contentType.replace(/[^\w/.+-]/g, '_')}${size})`
+    return `${listedName(attachment)} (${attachment.contentType.replace(/[^\w/.+-]/g, '_')}${size})`
   }
   return {
     attachment_count: String(own.length + quoted.length),
@@ -139,12 +173,16 @@ export function describeAttachments(
 }
 
 /**
- * How an attachment of a quoted message reads inside the block quote, as the
- * SDK's `quoteRef` middleware writes it: `[image]`, or `[file: report.pdf]`.
+ * How an attachment reads in the text Claude is given, as the SDK's
+ * `quoteRef` middleware writes it: `[image]`, `[file: report.pdf]`, or a voice
+ * message with what QQ heard in it, `[voice: 明天提醒我开会]`.
  */
 export function attachmentPlaceholder(attachment: InboundAttachment): string {
   const type = attachment.contentType.toLowerCase()
-  const kind = type.startsWith('image/') ? 'image' : type.startsWith('video/') ? 'video' : type.startsWith('audio/') || type === 'voice' ? 'voice' : 'file'
+  // Only a voice message carries a transcript, whatever type QQ gives it.
+  const voice = type.startsWith('audio/') || type === 'voice' || attachment.transcript !== undefined
+  const kind = type.startsWith('image/') ? 'image' : type.startsWith('video/') ? 'video' : voice ? 'voice' : 'file'
+  if (kind === 'voice') return attachment.transcript ? `[voice: ${attachment.transcript}]` : '[voice]'
   // QQ replaces an image's name with one of its own, which tells Claude nothing.
-  return kind === 'image' || kind === 'voice' || !attachment.name ? `[${kind}]` : `[${kind}: ${safeFileName(attachment.name)}]`
+  return kind === 'image' || !attachment.name ? `[${kind}]` : `[${kind}: ${safeFileName(attachment.name)}]`
 }

@@ -601,7 +601,8 @@ discord 插件里另外两个小功能：
 - 【实测】图片的 `filename` 是 QQ 生成的十六进制名，不是原文件名；文件的 `filename` 是原文件名（测试里带括号）。文件附件没有 `width` / `height`，也没有 `content` 字段。
 - 【实测】下载：两种 `url` 在消息到达后 30 到 40 秒用 GET 请求，带不带 `Authorization` 头都返回 200，字节数等于事件里的 `size`。图片响应 `content-type: image/jpeg`；文件响应 `content-type: application/octet-stream`，`content-disposition: attachment; filename=`（名字是空的，文件名只能取事件里的 `filename`）。
 - 【实测】手机 QQ 里图片和文件各是一条独立消息，没有出现一条消息带两个附件，或文字和附件在同一条里的情况。
-- 没有测：`url` 的有效期（QQ 客户端对那个文件显示"14天后到期"）、语音和视频、引用消息、文字与图片同发。
+- 【实测】2026-12-02 群里一条 QQ 语音：附件的 `filename` 是十六进制名加 `.amr`，`url` 下载到的 19350 字节以 `02 23 21 53 49 4C 4B 5F 56 33`（`\x02#!SILK_V3`）开头，是腾讯的 SILK 编码，不是 AMR。插件那时没有保存 `voice_wav_url` 和 `asr_refer_text`，所以不知道 QQ 有没有发这两个字段。
+- 没有测：`url` 的有效期（QQ 客户端对那个文件显示"14天后到期"）、语音的 `voice_wav_url` 和 `asr_refer_text` 是否每次都有、视频、引用消息、文字与图片同发。
 
 ### D3. Passive reply
 

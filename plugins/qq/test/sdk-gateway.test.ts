@@ -303,6 +303,27 @@ test('the images and files of a quoted message come from msg_elements, one witho
   expect(toInboundMessage(event({ msgElements: [{ content: 'x' }] }))?.quoted).toBeUndefined()
 })
 
+test('a voice message keeps what QQ heard in it and the address of its WAV', () => {
+  const recording = { url: 'https://qq.example/v', content_type: 'voice', filename: 'v.amr', size: 19383 }
+  const message = toInboundMessage(
+    event({
+      content: '',
+      attachments: [
+        { ...recording, asr_refer_text: ' 明天提醒我开会 ', voice_wav_url: 'https://qq.example/v.wav' },
+        // QQ heard nothing, or sent no WAV.
+        { ...recording, asr_refer_text: ' ' },
+      ],
+    }),
+  )
+  expect(message?.attachments).toEqual([
+    { url: 'https://qq.example/v', contentType: 'voice', name: 'v.amr', size: 19383, transcript: '明天提醒我开会', wavUrl: 'https://qq.example/v.wav' },
+    { url: 'https://qq.example/v', contentType: 'voice', name: 'v.amr', size: 19383 },
+  ])
+  // An address without a scheme is completed with https.
+  const schemeless = toInboundMessage(event({ attachments: [{ ...recording, voice_wav_url: '//qq.example/v.wav' }] }))
+  expect(schemeless?.attachments[0]?.wavUrl).toBe('https://qq.example/v.wav')
+})
+
 test('an event from a Guild is left out', () => {
   expect(toInboundMessage(event({ kind: 'guild' }))).toBeUndefined()
   expect(toInboundMessage(event({ kind: 'dm' }))).toBeUndefined()
