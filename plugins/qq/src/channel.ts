@@ -101,6 +101,8 @@ const REMEMBERED_MESSAGE_IDS = 1000
 
 /** The received log and the sent log are cut back once a day, and at startup. */
 const RECEIVED_LOG_PRUNE_MS = 24 * 60 * 60 * 1000
+/** How long a starting Channel waits for the previous server of its session to exit, which takes up to two seconds. */
+const KEEPER_EXIT_WAIT_MS = 3000
 
 // Text sent to people in QQ is Chinese and plain text.
 const pairingText = (code: string, reminder: boolean) =>
@@ -312,7 +314,9 @@ export function createChannel({
     },
   })
   const inbox = createInbox({ gateway, stateDir, now })
-  const seenMessages = createSeenMessages({ stateDir, log })
+  // Set once connecting; until then no message arrives.
+  let sessionKeptHere = () => true
+  const seenMessages = createSeenMessages({ stateDir, log, persist: () => sessionKeptHere() })
   const receivedLog = createReceivedLog({ stateDir, now })
   function pruneLogs(): void {
     for (const [name, file] of [['received log', receivedLog], ['sent log', sentLog]] as const) {
@@ -703,6 +707,8 @@ export function createChannel({
     }
     try {
       const session = createSessionFile({ stateDir, appId: credentials.appId, log })
+      await session.waitForKeeper(KEEPER_EXIT_WAIT_MS)
+      sessionKeptHere = session.keptHere
       await gateway.connect(credentials, { onMessage, onButton, onLost }, session)
       log('connected to QQ')
       if (stopped) return

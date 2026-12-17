@@ -5,8 +5,8 @@ import { join } from 'node:path'
 import { approvePairing } from '../src/access.ts'
 import { saveCredentials } from '../src/credentials.ts'
 import { receivedLogFile } from '../src/received-log.ts'
-import { seenMessagesFile } from '../src/seen-messages.ts'
-import { sessionFile } from '../src/session-file.ts'
+import { createSeenMessages, seenMessagesFile } from '../src/seen-messages.ts'
+import { createSessionFile, sessionFile } from '../src/session-file.ts'
 import { removeAfterTest } from './cleanup.ts'
 import { FakeQQGateway } from './fake-gateway.ts'
 import { credentials, groupMessageFrom, messageFrom, settle, startChannel, startWithPairedSender } from './start-channel.ts'
@@ -41,7 +41,7 @@ test('the gateway session is saved owner-only in the state directory and resumed
 
   const path = sessionFile(first.stateDir)
   // The Pairing message and this one were the two events of the gateway session.
-  expect(readJson(path)).toEqual({ appId: credentials.appId, sessionId: 'gateway-session-1', lastSeq: 2 })
+  expect(readJson(path)).toEqual({ appId: credentials.appId, sessionId: 'gateway-session-1', lastSeq: 2, pid: process.pid })
   expect(modeOf(path)).toBe(0o600)
 
   await first.channel.stop()
@@ -72,6 +72,104 @@ test("another bot's gateway session, left from earlier credentials, is not resum
   expect(second.gateway.resumed).toBeUndefined()
   expect(second.gateway.sessionsStarted).toBe(1)
   expect(readJson(sessionFile(first.stateDir)).appId).toBe('102000002')
+})
+
+/**
+ * Connects a fake QQ for a Channel in the process with ID `pid`, on the gateway
+ * session file of `stateDir`. `running` lists the processes still running.
+ */
+async function connectAs(pid: number, stateDir: string, running: number[]) {
+  const gateway = new FakeQQGateway()
+  const session = createSessionFile({ stateDir, appId: credentials.appId, log: () => {}, pid, isRunning: p => running.includes(p) })
+  await gateway.connect(credentials, { onMessage() {}, onButton() {}, onLost() {} }, session)
+  return gateway
+}
+
+function emptyStateDir() {
+  const stateDir = mkdtempSync(join(tmpdir(), 'qq-channel-test-'))
+  removeAfterTest(stateDir)
+  return stateDir
+}
+
+test('while the Channel that keeps the gateway session runs, another starts its own and leaves the saved one alone', async () => {
+  const stateDir = emptyStateDir()
+  const first = await connectAs(100, stateDir, [100, 200])
+  first.receive(messageFrom('SENDER1'))
+  // Resuming would move the gateway session away from the first Channel, which would then hear nothing.
+  const second = await connectAs(200, stateDir, [100, 200])
+
+  expect(second.resumed).toBeUndefined()
+  expect(second.sessionsStarted).toBe(1)
+
+  second.receive(messageFrom('SENDER1'))
+  second.invalidateSession()
+  expect(readJson(sessionFile(stateDir))).toEqual({ appId: credentials.appId, sessionId: 'gateway-session-1', lastSeq: 1, pid: 100 })
+})
+
+test('once the process that kept the gateway session has exited, the next Channel resumes it and keeps it', async () => {
+  const stateDir = emptyStateDir()
+  const first = await connectAs(100, stateDir, [100])
+  first.receive(messageFrom('SENDER1'))
+
+  const next = await connectAs(300, stateDir, [300])
+
+  expect(next.resumed).toEqual({ sessionId: 'gateway-session-1', lastSeq: 1 })
+  expect(readJson(sessionFile(stateDir)).pid).toBe(300)
+})
+
+test('of two Channels starting at the same moment, only the first resumes the gateway session', () => {
+  const stateDir = emptyStateDir()
+  const store = (pid: number) => createSessionFile({ stateDir, appId: credentials.appId, log: () => {}, pid, isRunning: p => p !== 100 })
+  store(100).save({ sessionId: 'old', lastSeq: 7 })
+
+  // Neither has heard back from QQ yet.
+  const first = store(200).load()
+  const second = store(300).load()
+
+  expect(first).toEqual({ sessionId: 'old', lastSeq: 7 })
+  expect(second).toBeNull()
+  expect(readJson(sessionFile(stateDir)).pid).toBe(200)
+})
+
+test('a Channel restarted by Claude Code waits for the previous server to exit, then resumes its gateway session', async () => {
+  const stateDir = emptyStateDir()
+  const running = [100, 200]
+  await connectAs(100, stateDir, running)
+  const next = createSessionFile({ stateDir, appId: credentials.appId, log: () => {}, pid: 200, isRunning: p => running.includes(p) })
+  setTimeout(() => running.shift(), 150)
+
+  await next.waitForKeeper(3000)
+
+  expect(next.load()).toEqual({ sessionId: 'gateway-session-1', lastSeq: null })
+  expect(next.keptHere()).toBe(true)
+})
+
+test('a Channel stops waiting for a keeper that goes on running', async () => {
+  const stateDir = emptyStateDir()
+  await connectAs(100, stateDir, [100, 200])
+  const next = createSessionFile({ stateDir, appId: credentials.appId, log: () => {}, pid: 200, isRunning: p => p === 100 || p === 200 })
+
+  await next.waitForKeeper(250)
+
+  expect(next.load()).toBeNull()
+  expect(next.keptHere()).toBe(false)
+})
+
+test('message IDs seen by a Channel that does not keep the gateway session are not saved', () => {
+  const stateDir = emptyStateDir()
+  // Only the keeper's restart is caught up by QQ; this ID must not make it drop the message.
+  createSeenMessages({ stateDir, log: () => {}, persist: () => false }).isNew('missed')
+
+  expect(createSeenMessages({ stateDir, log: () => {} }).isNew('missed')).toBe(true)
+})
+
+test('a gateway session saved before the file named its process is resumed', async () => {
+  const stateDir = emptyStateDir()
+  writeFileSync(sessionFile(stateDir), JSON.stringify({ appId: credentials.appId, sessionId: 'older-session', lastSeq: 4 }))
+
+  const gateway = await connectAs(100, stateDir, [100])
+
+  expect(gateway.resumed).toEqual({ sessionId: 'older-session', lastSeq: 4 })
 })
 
 test('a message QQ delivers again after a restart is not passed on a second time', async () => {

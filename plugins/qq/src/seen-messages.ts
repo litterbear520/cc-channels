@@ -21,7 +21,20 @@ export interface SeenMessages {
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-export function createSeenMessages({ stateDir, log }: { stateDir: string; log: (line: string) => void }): SeenMessages {
+export function createSeenMessages({
+  stateDir,
+  log,
+  persist = () => true,
+}: {
+  stateDir: string
+  log: (line: string) => void
+  /**
+   * False while another running Channel keeps the gateway session. Only that
+   * Channel's restart is caught up by QQ, and an ID saved here would make it
+   * drop a message that no Claude Code session was shown.
+   */
+  persist?: () => boolean
+}): SeenMessages {
   const path = seenMessagesFile(stateDir)
   const seen = new Set<string>(read())
   let saveFailing = false
@@ -40,6 +53,7 @@ export function createSeenMessages({ stateDir, log }: { stateDir: string; log: (
   }
 
   function save(): void {
+    if (!persist()) return
     try {
       writeOwnerOnly(path, `${JSON.stringify([...seen])}\n`)
       saveFailing = false

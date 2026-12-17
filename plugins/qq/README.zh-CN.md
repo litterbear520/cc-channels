@@ -144,8 +144,8 @@ server 把状态存在 `~/.claude/channels/qq/`，设了 `QQ_STATE_DIR` 时存�
 | --- | --- |
 | `.env` | AppID 和 AppSecret，由 `/qq:configure` 写入。 |
 | `access.json`、`access.lock`、`approved/` | 访问策略、allowlist、群和配对，见 [ACCESS.zh-CN.md](./ACCESS.zh-CN.md)。 |
-| `session.json` | 和 QQ 网关的会话号，以及最后一个事件的序号。重启后 server 接着用这个会话，QQ 就能补发 server 停着时到的消息。QQ 不再接受这个会话时，server 重新登录，换成新会话。 |
-| `recent-message-ids.json` | 最近 1000 条收到的消息的 ID。续上会话后 QQ 再发一次的消息，不会第二次交给会话。 |
+| `session.json` | 和 QQ 网关的会话号，以及最后一个事件的序号。重启后 server 接着用这个会话，QQ 就能补发 server 停着时到的消息。QQ 不再接受这个会话时，server 重新登录，换成新会话。文件里记着保管它的 server 的进程号；这个进程还在运行时，别的 Claude Code 会话启动的 server 自己开一个新会话，不动这个文件。同一个会话里重启的 server 最多等 3 秒，等旧的退出。 |
+| `recent-message-ids.json` | 最近 1000 条收到的消息的 ID。续上会话后 QQ 再发一次的消息，不会第二次交给会话。只有保管 `session.json` 的 server 写这个文件。 |
 | `received.jsonl` | 收件记录：每条交给会话的消息一行，先写这一行再交给会话。一行里有 `message_id`、`chat_id`、`sender_id`、`ts`（QQ 给的时间）、`text`（Claude 看到的正文，含引用的那条）和 `attachments`（附件的名字，被引用消息的附件以 `quoted: ` 开头）。写不进时记一行日志，消息照常交给会话。超过 7 天的行在启动时和每天一次删掉。文件里是 Sender 写的原文，没有加密。 |
 | `sent.jsonl` | 发送回执记录：每次向 QQ 发一条消息的请求一行。一行里有 `ts`（UTC 时间）、`delivery`（同一次 `reply` 的每次尝试都相同）、`part`（这次 `reply` 的第几条消息，从 1 起）、`try`（这条消息的第几次尝试）、`chat_type`、`chat_hash`（chat ID 的 SHA-256 的前 12 位十六进制）、`format`（`markdown`、`text` 或 `media`）、`mode`（`passive` 或 `proactive`）；Passive reply 还有 `answering`、`sequence`，在群里还有 `answering_mentioned`；然后是 `quoting` 和 `outcome`（`sent`、`refused`、`unconfirmed` 或 `unknown`）。后面是 QQ 的回应里有的字段：`http_status`、`biz_code`、`message_id`、`ref_idx`、`trace_id`（QQ 的 `x-tps-trace-id`）和 `audit_id`。文件里没有正文，也没有 Sender 和群的 ID。写不进时记一行日志，消息照常发送。超过 7 天的行在启动时和每天一次删掉。 |
 | `inbox/` | `download_attachment` 下载的附件。 |
@@ -158,7 +158,7 @@ QQ 把一个会话保留多久、多久之内还能续上，还没有用真机�
 - **回复数量受 QQ 限制。** QQ 文档规定：对一条收到的消息，Direct chat 里 60 分钟内最多 4 条 Passive reply（被动回复），群里 60 分钟内最多 5 条。机器人的开发者是群主或管理员的群，QQ 允许 50 条；但 server 分辨不出是哪些群，所以每个群都按 5 条算。限制之内 server 发 Passive reply；超出之后，或者没有可回复的消息时，改发 Proactive message（主动消息）。Direct chat 和群都默认接收 Proactive message，所以 Claude 随时都能给它们发消息。Direct chat 的接收者可以在 QQ 里关掉“允许主动发送消息”，群主也可以在群设置里关掉“机器人主动发言”。QQ 拒收时 Claude 会得知原因；消息不排队，也不重试。
 - **发送成功只说明 QQ 收下了，不说明有人看到。** QQ 不提供消息已显示的回执。QQ 的回应没有消息 ID、状态是 201 或 202、带非零的错误码或带 `audit_id` 时，这条消息不报发送成功：Claude 会得知 QQ 没有确认它会显示，消息也不会再发一次。
 - **结果不明的消息不会发第二次。** QQ 还没回应连接就断了时，消息可能已经送达也可能没有。不会再发一次，Claude 会得知这一点。
-- **预期用法是一个常驻会话。** QQ 会把每条消息发给同一个机器人的所有连接。同一账号下有多个启用了本插件的 Claude Code 会话时，陌生 Sender 可能被回复不止一次，这几个会话还会共用同一个 `session.json`、`received.jsonl` 和 `sent.jsonl`。
+- **预期用法是一个常驻会话。** QQ 会把每条消息发给同一个机器人的所有连接。同一账号下有多个启用了本插件的 Claude Code 会话时，陌生 Sender 可能被回复不止一次，这几个会话还会共用同一个 `received.jsonl` 和 `sent.jsonl`。每个会话照样收到每条消息：重启后只有最先启动的 server 接着用 `session.json` 里的会话，其他 server 各开自己的会话，因为接着用一个会话会把它从正在用的 server 那里拿走。
 
 对真实机器人的实测结果（包括 QQ 没有按文档执行限制的地方）记录在 [docs/research/qq-bot-and-channels.md](../../docs/research/qq-bot-and-channels.md)。
 
