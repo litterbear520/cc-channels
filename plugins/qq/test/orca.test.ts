@@ -1,11 +1,11 @@
 import { expect, test } from 'bun:test'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { approvePairing, changeGroup } from '../src/access.ts'
 import { createChannel } from '../src/channel.ts'
 import { saveCredentials } from '../src/credentials.ts'
-import { SendRefusedError } from '../src/gateway.ts'
+import { SendRefusedError, type InboundAttachment } from '../src/gateway.ts'
 import { createOrcaBot, finalAnswer, formatEvent } from '../src/orca-bot.ts'
 import { removeAfterTest, stopAfterTest } from './cleanup.ts'
 import { FakeQQGateway } from './fake-gateway.ts'
@@ -14,7 +14,15 @@ import { credentials, groupMessageFrom, messageFrom, settle } from './start-chan
 const HOME_CHAT = 'home-chat-1'
 
 /** How one turn ends: its final message and outcome, what the Bot does while it runs, or how Orca ends it. */
-type Turn = { outcome?: string; answer?: string; status?: string; tools?: number; during?: () => Promise<void> }
+type Turn = {
+  outcome?: string
+  answer?: string
+  /** What the Bot writes before its tool calls. */
+  before?: string
+  status?: string
+  tools?: number
+  during?: () => Promise<void>
+}
 
 /**
  * A fake `orca` command line for one Bot. It records every call, answers
@@ -58,6 +66,7 @@ class FakeOrca {
       const verdict = this.turnsRun.then(async () => {
         if (turn?.status) return { status: turn.status }
         this.entries.push({ kind: 'message', role: 'user', text })
+        if (turn?.before) this.entries.push({ kind: 'message', role: 'assistant', text: turn.before })
         for (let i = 0; i < (turn?.tools ?? 0); i++) this.entries.push({ kind: 'tool', role: 'assistant', text: '' })
         await (turn ? turn.during : this.duringTurn)?.()
         const { answer, outcome = 'success' } = turn ?? this.turn
@@ -148,7 +157,7 @@ test('a paired Sender\'s message goes into the Bot\'s Home Chat with its <channe
   // Orca hides a chat message that starts with <channel source=, so the owner would not see it.
   expect(orca.sent[0]).not.toStartWith('<channel')
   expect(orca.sent[0]).toStartWith('**QQ 私聊**\n\n<!-- <channel source="qq" chat_id="SENDER1" message_id="m-1" sender_id="SENDER1"')
-  expect(orca.sent[0]).toEndWith('> -->\n\n记一笔：午饭 30')
+  expect(orca.sent[0]).toEndWith('"> Answer by ending your turn with the answer; it is sent to QQ for you. -->\n\n记一笔：午饭 30')
   const send = orca.calls.find(call => call[1] === 'send')!
   expect(send[2]).toBe(`orca_session_id:${HOME_CHAT}`)
 })
@@ -159,7 +168,8 @@ test('a group message names its writer for the owner and carries chat_type, ment
     meta: { chat_id: 'group:G1', message_id: 'm-2', sender_id: 'S', chat_type: 'group', mentioned: 'false', user: 'Bear' },
   })
   expect(text).toBe(
-    '**Bear · QQ 群**\n\n<!-- <channel source="qq" chat_id="group:G1" message_id="m-2" sender_id="S" chat_type="group" mentioned="false" user="Bear"> -->\n\nhi',
+    '**Bear · QQ 群**\n\n<!-- <channel source="qq" chat_id="group:G1" message_id="m-2" sender_id="S" chat_type="group" mentioned="false" user="Bear"> ' +
+      'Answer by ending your turn with the answer; it is sent to QQ for you. -->\n\nhi',
   )
 })
 
@@ -216,6 +226,147 @@ test('a turn that ends with a written answer and no reply has that answer sent t
 
   expect(gateway.sent.map(sent => sent.text)).toEqual(['今天是星期三。'])
   expect(logged.some(line => line.includes('final message was sent for it'))).toBe(true)
+})
+
+test('after qq_reply the Bot is told to end with the same text, so the answer shows in its Orca chat', async () => {
+  const { gateway, orca, callTool } = await startForOrca()
+  gateway.receive(messageFrom('SENDER1', 'ping'))
+  await settle()
+
+  const result = await callTool('qq_reply', { chat_id: 'SENDER1', text: 'pong' })
+
+  expect(result.text).toStartWith('sent 1 message (id: ')
+  expect(result.text).toContain('end your turn with the same text')
+  expect(orca.sent).toHaveLength(1)
+  expect(gateway.sent.map(sent => sent.text)).toEqual(['pong'])
+})
+
+test('a turn that wrote no answer is asked once more, and that answer is sent to QQ', async () => {
+  const { gateway, orca, logged } = await startForOrca()
+  orca.turns = [{ tools: 2 }, { answer: '补上的回答' }]
+
+  gateway.receive({ ...messageFrom('SENDER1', '在吗'), messageId: 'm-1' })
+  for (let waited = 0; gateway.sent.length < 1 && waited < 500; waited += 15) await settle()
+
+  expect(orca.sent).toHaveLength(2)
+  expect(orca.sent[1]).toStartWith('**QQ 通道**\n\n<!-- <channel source="qq" chat_id="SENDER1" retry_of="m-1"> -->\n\n')
+  expect(orca.sent[1]).toContain('ended without a written answer')
+  expect(orca.sent[1]).not.toContain('message_id=')
+  expect(gateway.sent.map(sent => sent.text)).toEqual(['补上的回答'])
+  expect(logged.some(line => line.includes('it was asked once more'))).toBe(true)
+})
+
+test('what the Bot wrote before its last tool call is not its answer, so it is asked once more', async () => {
+  const { gateway, orca } = await startForOrca()
+  orca.turns = [{ before: '我看看', tools: 1 }, { answer: 'NO_REPLY' }]
+
+  gateway.receive({ ...messageFrom('SENDER1', '看图'), messageId: 'm-1' })
+  for (let waited = 0; orca.sent.length < 2 && waited < 500; waited += 15) await settle()
+  await settle()
+
+  expect(orca.sent).toHaveLength(2)
+  expect(gateway.sent).toHaveLength(0)
+})
+
+test('a turn that wrote no answer even when asked again tells the Sender to look in Orca', async () => {
+  const { gateway, orca, logged } = await startForOrca()
+  orca.turns = [{ tools: 1 }, {}]
+
+  gateway.receive({ ...messageFrom('SENDER1', '在吗'), messageId: 'm-1' })
+  for (let waited = 0; gateway.sent.length < 1 && waited < 500; waited += 15) await settle()
+
+  expect(orca.sent).toHaveLength(2)
+  expect(gateway.sent.map(sent => sent.text)).toEqual(['Bot 这一轮没有写出回答，请到 Orca 里看。'])
+  expect(logged.some(line => line.includes('even when asked again'))).toBe(true)
+})
+
+test('a message\'s images and files are saved before the Bot reads it, and its tag says where', async () => {
+  const { gateway, orca, stateDir } = await startForOrca()
+  const image: InboundAttachment = { url: 'https://qq.example/download?fileid=1', contentType: 'image/jpeg', name: 'x.jpg' }
+  gateway.downloadable.set(image.url, new TextEncoder().encode('jpeg bytes'))
+
+  gateway.receive({ ...messageFrom('SENDER1', '这是什么'), attachments: [image] })
+  await settle()
+
+  expect(orca.sent).toHaveLength(1)
+  const paths = /attachment_paths="([^"]*)"/.exec(orca.sent[0]!)?.[1]?.split('; ') ?? []
+  expect(paths).toHaveLength(1)
+  expect(dirname(paths[0]!)).toBe(join(stateDir, 'inbox'))
+  expect(readFileSync(paths[0]!, 'utf8')).toBe('jpeg bytes')
+  expect(orca.sent[0]).toContain('attachment_count="1"')
+})
+
+test('a voice message QQ heard is passed on without downloading its recording', async () => {
+  const { gateway, orca } = await startForOrca()
+  const voice: InboundAttachment = {
+    url: 'https://qq.example/download?fileid=3',
+    contentType: 'voice',
+    transcript: '明天提醒我开会',
+    wavUrl: 'https://qq.example/download?fileid=3.wav',
+  }
+
+  gateway.receive({ ...messageFrom('SENDER1', ''), attachments: [voice] })
+  await settle()
+
+  expect(gateway.downloads).toHaveLength(0)
+  expect(orca.sent[0]).toContain('[voice: 明天提醒我开会]')
+  expect(orca.sent[0]).not.toContain('attachment_paths')
+})
+
+test('a voice message QQ heard is not downloaded even beside an image', async () => {
+  const { gateway, orca } = await startForOrca()
+  const image: InboundAttachment = { url: 'https://qq.example/download?fileid=1', contentType: 'image/jpeg' }
+  const voice: InboundAttachment = { url: 'https://qq.example/download?fileid=3', contentType: 'voice', transcript: 'hello' }
+  for (const attachment of [image, voice]) gateway.downloadable.set(attachment.url, new Uint8Array([1]))
+
+  gateway.receive({ ...messageFrom('SENDER1', ''), attachments: [image], quoted: { text: '', attachments: [voice] } })
+  await settle()
+
+  expect(gateway.downloads).toEqual([image.url])
+  expect(/attachment_paths="([^"]*)"/.exec(orca.sent[0]!)?.[1]?.split('; ')).toHaveLength(1)
+})
+
+test('when the ask for a missing answer cannot reach the Bot, the Sender is told', async () => {
+  const { gateway, orca, logged } = await startForOrca()
+  orca.turns = [{ tools: 1, during: async () => void (orca.refuseSend = 'paused') }]
+
+  gateway.receive(messageFrom('SENDER1', 'ping'))
+  for (let waited = 0; gateway.sent.length < 1 && waited < 500; waited += 15) await settle()
+
+  expect(gateway.sent.map(sent => sent.text)).toEqual(['Bot 这一轮没有写出回答，请到 Orca 里看。'])
+  expect(logged.some(line => line.includes('could not ask the Bot again'))).toBe(true)
+})
+
+test('an attachment that cannot be saved leaves the Bot to download it itself', async () => {
+  const { gateway, orca, logged } = await startForOrca()
+  const image: InboundAttachment = { url: 'https://qq.example/download?fileid=gone', contentType: 'image/png' }
+
+  gateway.receive({ ...messageFrom('SENDER1', ''), attachments: [image] })
+  await settle()
+
+  expect(orca.sent).toHaveLength(1)
+  expect(orca.sent[0]).toContain('attachment_count="1"')
+  expect(orca.sent[0]).not.toContain('attachment_paths')
+  expect(logged.some(line => line.includes('could not save a message\'s attachments for the Bot'))).toBe(true)
+})
+
+test('a message waiting on its download still reaches the Bot before the one that came after it', async () => {
+  const { gateway, orca } = await startForOrca()
+  const image: InboundAttachment = { url: 'https://qq.example/download?fileid=1', contentType: 'image/jpeg' }
+  gateway.downloadable.set(image.url, new TextEncoder().encode('jpeg bytes'))
+  const download = gateway.download.bind(gateway)
+  gateway.download = async (url, maxBytes) => {
+    await Bun.sleep(30)
+    return download(url, maxBytes)
+  }
+
+  gateway.receive({ ...messageFrom('SENDER1', ''), attachments: [image], messageId: 'm-1' })
+  gateway.receive({ ...messageFrom('SENDER1', '这是什么'), messageId: 'm-2' })
+  for (let waited = 0; orca.sent.length < 2 && waited < 500; waited += 15) await settle()
+
+  expect(orca.sent).toHaveLength(2)
+  expect(orca.sent[0]).toContain('message_id="m-1"')
+  expect(orca.sent[1]).toContain('message_id="m-2"')
 })
 
 test('a turn that ends with NO_REPLY sends nothing', async () => {
@@ -418,6 +569,16 @@ test('finalAnswer takes the last thing the Bot wrote after the message and befor
   expect(finalAnswer(entries, 'a')).toBe('two')
   expect(finalAnswer(entries, 'b')).toBe('three')
   expect(finalAnswer(entries, 'c')).toBeUndefined()
+})
+
+test('finalAnswer takes only what the Bot wrote after its last tool call', () => {
+  const entries = [
+    { kind: 'message', role: 'user', text: '<channel message_id="a">' },
+    { kind: 'message', role: 'assistant', text: 'let me look' },
+    { kind: 'tool' },
+  ]
+  expect(finalAnswer(entries, 'a')).toBeUndefined()
+  expect(finalAnswer([...entries, { kind: 'message', role: 'assistant', text: 'done' }], 'a')).toBe('done')
 })
 
 test('finalAnswer goes by the message\'s own tag, not a later message that repeats it', () => {

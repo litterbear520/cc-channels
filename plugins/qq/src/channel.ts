@@ -6,7 +6,7 @@ import { decide, mayReach, newPairingCode as randomPairingCode, readAccess, take
 import { groupChatId, groupIdOf } from './chat-id.ts'
 import { MAX_MESSAGE_LENGTH, splitText } from './chunk.ts'
 import { readCredentials } from './credentials.ts'
-import { CredentialsRejectedError, type ButtonPress, type InboundMessage, type OutboundContent, type OutboundFile, type QQGateway, type QuoteRef } from './gateway.ts'
+import { CredentialsRejectedError, type ButtonPress, type InboundAttachment, type InboundMessage, type OutboundContent, type OutboundFile, type QQGateway, type QuoteRef } from './gateway.ts'
 import { attachmentPlaceholder, createInbox, describeAttachments, listedName } from './inbox.ts'
 import { readFilesToSend } from './outbound-files.ts'
 import {
@@ -128,16 +128,20 @@ const ORCA_INSTRUCTIONS = [
   'Messages from QQ arrive in your chat as a bold line saying where they came from, an HTML comment holding a ' +
     '<channel source="qq" chat_id="..." message_id="..." sender_id="..." ts="..."> tag, then the text: the tools ' +
     'need the tag\'s chat_id and message_id. The person writing reads QQ, not this chat.',
-  'Answer a message by writing your answer as the final message of your turn: it is sent to that chat in QQ for ' +
-    'you, the way the reply tool sends text, and it shows in this chat too. Write it for the person in QQ, with no ' +
-    'links to files on this computer. To say nothing, make your final message only NO_REPLY.',
+  'Answer a message by writing your answer as the final message of your turn, after your last tool call: it is ' +
+    'sent to that chat in QQ for you, the way the reply tool sends text, and it shows in this chat too. Write it ' +
+    'for the person in QQ, with no links to files on this computer. To say nothing, make your final message only ' +
+    'NO_REPLY.',
   `Use the ${ORCA_TOOL_PREFIX}reply tool, with the chat_id from the tag, only to send images or files, to quote a ` +
     'message, or to write to another chat. Once you have sent a chat its answer with the tool, your final message ' +
-    'is not sent there, so put the whole answer in the tool call and end with NO_REPLY.',
+    'is not sent there again, so end the turn with the same text: that way it shows in this chat.',
   `You can also write first with ${ORCA_TOOL_PREFIX}reply, for example when a worker reports that a task you ` +
     'started from QQ is done: send the result to the chat_id the task came from.',
-  `A tag with attachment_count carries images or files: call ${ORCA_TOOL_PREFIX}download_attachment with its chat_id ` +
-    'and message_id, then read the paths it returns. A voice message reads [voice: …] with what QQ heard in it.',
+  'A tag with attachment_paths carries images or files already saved on this computer: read them at those paths. ' +
+    `One with attachment_count and no attachment_paths: call ${ORCA_TOOL_PREFIX}download_attachment with its ` +
+    'chat_id and message_id, then read the paths it returns; do that too when not_saved says some could not be ' +
+    'saved, to learn why. A voice message reads [voice: …] with what QQ heard ' +
+    'in it; its recording is downloaded only when you ask.',
   'A tag with chat_type="group" comes from a QQ group, and user names who wrote it. mentioned="false" means ' +
     'it was not addressed to you: stay silent (final message NO_REPLY) unless it asks for something you can do.',
   `QQ has no editing, reactions or history. ${ORCA_TOOL_PREFIX}recall takes back a message within two minutes.`,
@@ -309,6 +313,11 @@ function optionalStringList(args: ToolArguments, key: string): string[] {
 
 const said = (text: string) => ({ content: [{ type: 'text', text }] })
 
+/** What an Orca Bot is told after its reply tool sent something, so that its answer shows in its chat. */
+const ORCA_AFTER_REPLY =
+  '. If that was your answer to the QQ message you are working on, end your turn with the same text: your final ' +
+  'message then shows in the Orca chat, and it is not sent to QQ a second time'
+
 const describeSent = (ids: string[]) =>
   `sent ${ids.length} ${ids.length === 1 ? 'message' : 'messages'} (${ids.length === 1 ? 'id' : 'ids'}: ${ids.join(', ')})`
 
@@ -416,14 +425,13 @@ export function createChannel({
       switch (toolName(request.params.name)) {
         case 'reply': {
           const replyTo = optionalString(args, 'reply_to')
-          return said(
-            await reply({
-              chatId: requiredString(args, 'chat_id'),
-              text: requiredString(args, 'text'),
-              filePaths: optionalStringList(args, 'files'),
-              ...(replyTo ? { replyTo } : {}),
-            }),
-          )
+          const sent = await reply({
+            chatId: requiredString(args, 'chat_id'),
+            text: requiredString(args, 'text'),
+            filePaths: optionalStringList(args, 'files'),
+            ...(replyTo ? { replyTo } : {}),
+          })
+          return said(orca ? sent + ORCA_AFTER_REPLY : sent)
         }
         case 'recall':
           return said(await recall(requiredString(args, 'chat_id'), requiredString(args, 'message_id')))
@@ -727,7 +735,7 @@ export function createChannel({
     // Cosmetic, so a refusal is not worth a log line and never holds the message back.
     // QQ has no typing status in a Group chat.
     if (!group) gateway.showTyping(message.senderId, message.messageId).catch(() => {})
-    await pushEvent({
+    const event = {
         content,
         meta: {
           chat_id: chatId,
@@ -745,8 +753,43 @@ export function createChannel({
             ? describeAttachments(message.attachments, quotedAttachments)
             : {}),
           ...(message.quoted ? { quoting: 'true' } : {}),
-        },
-    })
+        } as Record<string, string>,
+    }
+    if (!orca) return pushEvent(event)
+    // The download starts now, and the message waits for those that came before it.
+    const saved = downloadForBot(chatId, message.messageId, [...message.attachments, ...quotedAttachments])
+    await inOrder(async () => pushEvent({ ...event, meta: { ...event.meta, ...(await saved) } }))
+  }
+
+  /** Messages for an Orca Bot reach it in the order they came, whatever waits on their downloads. */
+  let orcaLine: Promise<unknown> = Promise.resolve()
+  function inOrder(pass: () => Promise<void>): Promise<void> {
+    const passed = orcaLine.then(pass)
+    orcaLine = passed.catch(() => {})
+    return passed
+  }
+
+  /**
+   * Saves a message's attachments before an Orca Bot reads it, which spares
+   * the Bot a tool call, and says where they are. A voice message QQ heard is
+   * read from its text, so its recording is not downloaded. One that cannot be
+   * saved is left for download_attachment, which says why.
+   */
+  async function downloadForBot(
+    chatId: string,
+    messageId: string,
+    attachments: InboundAttachment[],
+  ): Promise<Record<string, string>> {
+    const unheard = (attachment: InboundAttachment) => attachment.transcript === undefined
+    if (!attachments.some(unheard)) return {}
+    try {
+      const { paths, failures } = await inbox.download(chatId, messageId, unheard)
+      if (failures.length > 0) log(`saved ${paths.length} of a message's attachments for the Bot: ${failures.join('; ')}`)
+      return { attachment_paths: paths.join('; '), ...(failures.length > 0 ? { not_saved: String(failures.length) } : {}) }
+    } catch (error) {
+      log(`could not save a message's attachments for the Bot; it can download them itself: ${scrub(error)}`)
+      return {}
+    }
   }
 
   /**

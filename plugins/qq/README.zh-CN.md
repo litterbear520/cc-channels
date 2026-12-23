@@ -255,11 +255,13 @@ bun access.ts policy allowlist
 
 ### 消息与工具
 
-消息以普通消息的形式出现在 Bot 的 Home Chat 里：先是一行粗体，写从哪里来（**QQ 私聊**，或群里写的人的名字加 **QQ 群**），然后是一个 HTML 注释，最后是正文。注释里是与 Claude Code 方式相同的 `<channel source="qq" chat_id="…" message_id="…" sender_id="…" ts="…">` 标签。群消息同样带 `chat_type`、`mentioned` 和 `user`，附件和引用属性也与上文相同。Orca 不显示 HTML 注释，所以你在聊天里看到的是每条消息从哪里来、说了什么，Bot 照样读得到标签。标签不能放在最前面：Orca 会把以 `<channel source=` 开头的聊天消息当成 Claude Code 自己的 Channel 通知藏起来。
+消息以普通消息的形式出现在 Bot 的 Home Chat 里：先是一行粗体，写从哪里来（**QQ 私聊**，或群里写的人的名字加 **QQ 群**），然后是一个 HTML 注释，最后是正文。注释里是与 Claude Code 方式相同的 `<channel source="qq" chat_id="…" message_id="…" sender_id="…" ts="…">` 标签。群消息同样带 `chat_type`、`mentioned` 和 `user`，附件和引用属性也与上文相同。注释里还提醒 Bot 用最后一句回答。Orca 不显示 HTML 注释，所以你在聊天里看到的是每条消息从哪里来、说了什么，Bot 照样读得到标签。标签不能放在最前面：Orca 会把以 `<channel source=` 开头的聊天消息当成 Claude Code 自己的 Channel 通知藏起来。
 
 Bot 看到的工具名带 `qq_` 前缀：`qq_reply`、`qq_recall`、`qq_download_attachment`，参数与 `reply`、`recall`、`download_attachment` 一样。
 
-Bot 回答一条消息时，把回答写成这一轮的最后一句，所以回答在 Home Chat 里也看得到。Channel 把这最后一句发到 QQ；最后一句是 `NO_REPLY` 或以它结尾（这是 Orca 让 Bot 不说话的标记）时，什么都不发。Bot 只在发图片和文件、引用消息或给别的聊天发消息时才用 `qq_reply`；这样给一个聊天发过回答以后，它的最后一句就不再发到那里。这一轮失败时，Sender 会收到“这条消息没有处理完（<原因>），请稍后再发一次。”。这一轮做的事太多、那条消息已经不在 `orca agent read` 返回的最近 100 条里时，Channel 分不出哪一句是回答，改发“这一轮做的事太多，回答没能转回 QQ，请到 Orca 里看。”。Orca 不收消息时（例如 Bot 已暂停或 Orca 没在运行），Channel 共试 4 次，中间分别等 2、5、15 秒，仍不行就给 Sender 发“这条消息没能交给 Bot，请稍后再发一次。”。
+和 Claude Code 里不同，一条消息的图片和文件会先下载好再转给 Bot，标签的 `attachment_paths` 写着它们存在哪里，Bot 不用调工具就能读。QQ 已转成文字的语音消息按文字转过去，录音要 Bot 要的时候才下载。附件下载不了时，Bot 调 `qq_download_attachment`，结果里写明原因。消息仍按到达的顺序交给 Bot。
+
+Bot 回答一条消息时，把回答写成这一轮的最后一句（在最后一次调工具之后），所以回答在 Home Chat 里也看得到。Channel 把这最后一句发到 QQ；最后一句是 `NO_REPLY` 或以它结尾（这是 Orca 让 Bot 不说话的标记）时，什么都不发。Bot 只在发图片和文件、引用消息或给别的聊天发消息时才用 `qq_reply`。这样给一个聊天发过回答以后，它的最后一句就不再发到那里，工具的结果会提醒它把同样的话写成最后一句，好让回答在 Home Chat 里也看得到。一轮结束时最后一次调工具之后什么都没写，Channel 会像 Orca 自带的连接器那样，在 Home Chat 里请 Bot 再写一次回答，只问一次；仍然没写，或这次请求交不到 Bot，Sender 会收到“Bot 这一轮没有写出回答，请到 Orca 里看。”。这一轮失败时，Sender 会收到“这条消息没有处理完（<原因>），请稍后再发一次。”。这一轮做的事太多、那条消息已经不在 `orca agent read` 返回的最近 100 条里时，Channel 分不出哪一句是回答，改发“这一轮做的事太多，回答没能转回 QQ，请到 Orca 里看。”。Orca 不收消息时（例如 Bot 已暂停或 Orca 没在运行），Channel 共试 4 次，中间分别等 2、5、15 秒，仍不行就给 Sender 发“这条消息没能交给 Bot，请稍后再发一次。”。
 
 ### 差异与限制
 

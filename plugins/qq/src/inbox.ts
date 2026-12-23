@@ -28,10 +28,14 @@ export interface Inbox {
   remember(chatId: string, messageId: string, attachments: InboundAttachment[]): void
   /**
    * Downloads the attachments of a remembered message of this chat into the
-   * inbox directory. Returns the local paths of those saved, and why each of
-   * the others was not; rejects when none was saved.
+   * inbox directory, or only those `which` picks. Returns the local paths of
+   * those saved, and why each of the others was not; rejects when none was saved.
    */
-  download(chatId: string, messageId: string): Promise<{ paths: string[]; failures: string[] }>
+  download(
+    chatId: string,
+    messageId: string,
+    which?: (attachment: InboundAttachment) => boolean,
+  ): Promise<{ paths: string[]; failures: string[] }>
 }
 
 export function createInbox({
@@ -53,7 +57,7 @@ export function createInbox({
       if (remembered.size > REMEMBERED_MESSAGES) remembered.delete(remembered.keys().next().value!)
     },
 
-    async download(chatId, messageId) {
+    async download(chatId, messageId, which = () => true) {
       const message = remembered.get(messageId)
       // A message of another chat is reported the same way, so that its existence is not revealed.
       if (!message || message.chatId !== chatId) {
@@ -71,6 +75,7 @@ export function createInbox({
       // One that fails leaves the others to download: a quoted message's address, being older, is likelier to have expired.
       const failures: string[] = []
       for (const [index, attachment] of message.attachments.entries()) {
+        if (!which(attachment)) continue
         const at = (name: string) => join(dir, `${prefix}-${index + 1}-${name}`)
         try {
           paths.push(await saveAttachment(attachment, at))
