@@ -16,6 +16,7 @@ import { join } from 'node:path'
 import { createChannel } from './src/channel.ts'
 import { resolveStateDir } from './src/credentials.ts'
 import { createOrcaBot } from './src/orca-bot.ts'
+import { defaultRuntimeFile, stopChatTurn } from './src/orca-runtime.ts'
 import { writeOwnerOnly } from './src/owner-only-file.ts'
 import { createSdkGateway } from './src/sdk-gateway.ts'
 
@@ -31,6 +32,7 @@ if (!bot) {
 const stateDir = resolveStateDir()
 const port = Number(process.env.QQ_ORCA_PORT ?? 18799)
 const orcaCli = process.env.ORCA_CLI ?? 'orca'
+const runtimeFile = process.env.ORCA_RUNTIME_FILE ?? defaultRuntimeFile()
 
 /** A path no other program on this computer can guess, kept so that the URL added to the Bot stays the same. */
 function toolsPath(): string {
@@ -55,6 +57,8 @@ const target = createOrcaBot({
   bot,
   log,
   approveCommand: code => `bun access.ts pair ${code}`,
+  stopTurn: sessionId => stopChatTurn(sessionId, { file: runtimeFile }),
+  pendingFile: join(stateDir, 'orca-turns.json'),
   async orca(args) {
     const child = Bun.spawn([orcaCli, ...args], { stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' })
     const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
@@ -89,3 +93,5 @@ process.on('SIGTERM', shutdown)
 process.on('SIGINT', shutdown)
 
 await channel.start()
+// Once connected, so that an answer found at once can be sent.
+target.resume()

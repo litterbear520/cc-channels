@@ -259,6 +259,12 @@ bun access.ts policy allowlist
 
 Bot 看到的工具名带 `qq_` 前缀：`qq_reply`、`qq_recall`、`qq_download_attachment`，参数与 `reply`、`recall`、`download_attachment` 一样。
 
+在群里，Channel 替 Bot 发的回答会引用它回答的那条消息。QQ 只能在纯文本消息里引用，所以这条回答按纯文本发；QQ 不接受引用时，回答照样发出，只是不带引用。
+
+一条消息只有 `停止`、`停` 或 `/stop` 时，不交给 Bot，而是像 Orca 聊天里的停止按钮那样，停下 Bot 正在做的这一轮。聊天里会收到“已叫停 Bot 正在做的这一轮。”；没有在做的事时是“Bot 现在没有在做的事。”；Orca 没接受时是“没能叫停 Bot，请到 Orca 里点停止。”。被叫停的这一轮不再发别的话。Orca 的命令行没有停止命令，所以 Channel 通过 Orca 本机的 runtime socket 发这个请求，socket 的位置写在 `orca-runtime.json` 里（macOS 在 `~/Library/Application Support/orca/`，Linux 在 `~/.config/orca/`；用 `ORCA_RUNTIME_FILE` 可以改用别的文件）。这是 Orca 自己内部用的接口，没有文档，Orca 升级后可能会变；变了的话，叫停会失败，并收到上面那句提示。
+
+Channel 重启后，会接着等重启前还没结束的那几轮，照常把回答发出去。这些轮次记在状态目录的 `orca-turns.json` 里。Bot 每次用 `qq_reply` 给一个聊天发消息的时间记在 `orca-replies.json` 里，所以重启前 Bot 已经用工具回答过的那一轮，重启后不会再发一次。问不到 Orca 时（例如 Orca 还没启动），这一轮留到下次启动再等；超过一天的不再等。重启后发出的群回答不带引用，因为引用要用的信息只存在内存里。Channel 停着时到的消息，等重启后 QQ 补发时再交给 Bot。
+
 和 Claude Code 里不同，一条消息的图片和文件会先下载好再转给 Bot，标签的 `attachment_paths` 写着它们存在哪里，Bot 不用调工具就能读。QQ 已转成文字的语音消息按文字转过去，录音要 Bot 要的时候才下载。附件下载不了时，Bot 调 `qq_download_attachment`，结果里写明原因。消息仍按到达的顺序交给 Bot。
 
 Bot 回答一条消息时，把回答写成这一轮的最后一句（在最后一次调工具之后），所以回答在 Home Chat 里也看得到。Channel 把这最后一句发到 QQ；最后一句是 `NO_REPLY` 或以它结尾（这是 Orca 让 Bot 不说话的标记）时，什么都不发。Bot 只在发图片和文件、引用消息或给别的聊天发消息时才用 `qq_reply`。这样给一个聊天发过回答以后，它的最后一句就不再发到那里，工具的结果会提醒它把同样的话写成最后一句，好让回答在 Home Chat 里也看得到。一轮结束时最后一次调工具之后什么都没写，Channel 会像 Orca 自带的连接器那样，在 Home Chat 里请 Bot 再写一次回答，只问一次；仍然没写，或这次请求交不到 Bot，Sender 会收到“Bot 这一轮没有写出回答，请到 Orca 里看。”。这一轮失败时，Sender 会收到“这条消息没有处理完（<原因>），请稍后再发一次。”。这一轮做的事太多、那条消息已经不在 `orca agent read` 返回的最近 100 条里时，Channel 分不出哪一句是回答，改发“这一轮做的事太多，回答没能转回 QQ，请到 Orca 里看。”。Orca 不收消息时（例如 Bot 已暂停或 Orca 没在运行），Channel 共试 4 次，中间分别等 2、5、15 秒，仍不行就给 Sender 发“这条消息没能交给 Bot，请稍后再发一次。”。

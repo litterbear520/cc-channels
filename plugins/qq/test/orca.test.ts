@@ -38,6 +38,8 @@ class FakeOrca {
   /** Set to make `agent send` refuse, as Orca does for a paused Bot or a replaced chat. */
   refuseSend: string | undefined
   refuseSendTimes = Infinity
+  /** Set to make `agent wait` fail, as it does while Orca is not running. */
+  failWait = false
   /** How a turn ends unless turns has an entry for its message. */
   turn: { outcome: string; answer?: string } = { outcome: 'success', answer: 'NO_REPLY' }
   /** Called while a turn runs, before it ends; the test uses it to play the Bot calling a tool. */
@@ -77,7 +79,10 @@ class FakeOrca {
       this.verdicts.set(requestId, verdict)
       return json({ status: 'accepted', receipt: { requestId } })
     }
-    if (group === 'agent' && command === 'wait') return json(await this.verdicts.get(args[2]!))
+    if (group === 'agent' && command === 'wait') {
+      if (this.failWait) return { code: 1, stdout: '', stderr: 'Orca is not running' }
+      return json(await this.verdicts.get(args[2]!))
+    }
     if (group === 'agent' && command === 'read') {
       const limit = Number(args[args.indexOf('--limit') + 1] ?? 20)
       return json({ entries: this.entries.slice(-limit), state: 'done' })
@@ -87,12 +92,18 @@ class FakeOrca {
 }
 
 /** Starts a Channel that serves an Orca Bot, with one Sender already paired. */
-async function startForOrca({ paired = 'SENDER1' as string | undefined, configured = true } = {}) {
-  const stateDir = mkdtempSync(join(tmpdir(), 'qq-channel-orca-test-'))
-  removeAfterTest(stateDir)
+async function startForOrca({
+  paired = 'SENDER1' as string | undefined,
+  configured = true,
+  /** Set to start again on the state directory and the Orca of an earlier start, as after a restart. */
+  after = undefined as { stateDir: string; orca: FakeOrca } | undefined,
+  stopTurn = undefined as ((sessionId: string) => Promise<boolean>) | undefined,
+} = {}) {
+  const stateDir = after?.stateDir ?? mkdtempSync(join(tmpdir(), 'qq-channel-orca-test-'))
+  if (!after) removeAfterTest(stateDir)
   if (configured) saveCredentials(stateDir, credentials)
   const gateway = new FakeQQGateway()
-  const orca = new FakeOrca()
+  const orca = after?.orca ?? new FakeOrca()
   const logged: string[] = []
   const clock = { now: Date.UTC(2026, 11, 23, 9, 0, 0) }
   const target = createOrcaBot({
@@ -102,6 +113,8 @@ async function startForOrca({ paired = 'SENDER1' as string | undefined, configur
     log: line => logged.push(line),
     now: () => clock.now,
     retryDelaysMs: [1, 1],
+    pendingFile: join(stateDir, 'orca-turns.json'),
+    ...(stopTurn ? { stopTurn } : {}),
   })
   const channel = createChannel({
     gateway,
@@ -144,7 +157,7 @@ async function startForOrca({ paired = 'SENDER1' as string | undefined, configur
     const result = await mcp('tools/call', { name, arguments: args })
     return { text: result.content.map((part: { text: string }) => part.text).join('\n'), isError: result.isError === true }
   }
-  return { channel, gateway, orca, stateDir, logged, clock, mcp, callTool }
+  return { channel, target, gateway, orca, stateDir, logged, clock, mcp, callTool }
 }
 
 test('a paired Sender\'s message goes into the Bot\'s Home Chat with its <channel> tag in a comment', async () => {
@@ -556,6 +569,228 @@ test('a registered group\'s message not addressed to the Bot reaches it with men
   expect(orca.sent).toHaveLength(1)
   expect(orca.sent[0]).toContain('chat_id="group:G1"')
   expect(orca.sent[0]).toContain('chat_type="group" mentioned="false"')
+})
+
+/** A promise the test resolves when it chooses, to hold a turn open. */
+function gate() {
+  let open!: () => void
+  const opened = new Promise<void>(resolve => (open = resolve))
+  return { open, opened }
+}
+
+async function waitFor(condition: () => boolean) {
+  for (let waited = 0; !condition() && waited < 500; waited += 15) await settle()
+}
+
+test('停止 from QQ stops the Bot\'s running turn instead of reaching it, and the stopped turn sends nothing more', async () => {
+  const stops: string[] = []
+  const { gateway, orca, logged } = await startForOrca({ stopTurn: async sessionId => (stops.push(sessionId), true) })
+  const held = gate()
+  orca.turns = [{ outcome: 'cancelled', during: () => held.opened }]
+
+  gateway.receive(messageFrom('SENDER1', '帮我查一大堆东西'))
+  await settle()
+  gateway.receive(messageFrom('SENDER1', ' 停止 '))
+  await waitFor(() => gateway.sent.length > 0)
+  held.open()
+  await settle()
+  await settle()
+
+  expect(stops).toEqual([HOME_CHAT])
+  expect(orca.sent).toHaveLength(1)
+  expect(gateway.sent.map(sent => sent.text)).toEqual(['已叫停 Bot 正在做的这一轮。'])
+  expect(logged.some(line => line.includes('was stopped from QQ'))).toBe(true)
+})
+
+test('/stop while the Bot runs nothing says so, and one Orca does not take says to stop it in Orca', async () => {
+  let answer: boolean | Error = false
+  const { gateway } = await startForOrca({
+    stopTurn: async () => {
+      if (answer instanceof Error) throw answer
+      return answer
+    },
+  })
+
+  gateway.receive(messageFrom('SENDER1', '/stop'))
+  await waitFor(() => gateway.sent.length > 0)
+  answer = new Error('no runtime')
+  gateway.receive(messageFrom('SENDER1', '停'))
+  await waitFor(() => gateway.sent.length > 1)
+
+  expect(gateway.sent.map(sent => sent.text)).toEqual(['Bot 现在没有在做的事。', '没能叫停 Bot，请到 Orca 里点停止。'])
+})
+
+test('a message that only mentions stopping reaches the Bot as usual', async () => {
+  const { gateway, orca } = await startForOrca({ stopTurn: async () => true })
+  orca.turn = { outcome: 'success', answer: 'NO_REPLY' }
+
+  gateway.receive(messageFrom('SENDER1', '停止提醒我开会'))
+  await settle()
+
+  expect(orca.sent).toHaveLength(1)
+})
+
+test('after a restart the Channel waits again for a turn that had not ended, and sends its answer once', async () => {
+  const first = await startForOrca()
+  const held = gate()
+  first.orca.turns = [{ answer: '重启后的回答', during: () => held.opened }]
+  first.gateway.receive({ ...messageFrom('SENDER1', '慢慢想'), messageId: 'm-1' })
+  await settle()
+  expect(JSON.parse(readFileSync(join(first.stateDir, 'orca-turns.json'), 'utf8'))).toHaveLength(1)
+
+  await first.channel.stop()
+  const second = await startForOrca({ paired: '', after: first })
+  second.target.resume()
+  held.open()
+  await waitFor(() => second.gateway.sent.length > 0)
+  await settle()
+
+  expect(second.gateway.sent.map(sent => sent.text)).toEqual(['重启后的回答'])
+  expect(second.logged.some(line => line.includes('waiting again for 1 turn'))).toBe(true)
+  expect(JSON.parse(readFileSync(join(first.stateDir, 'orca-turns.json'), 'utf8'))).toEqual([])
+})
+
+test('after a restart a turn the Bot had answered with qq_reply before it still sends nothing more', async () => {
+  const first = await startForOrca()
+  const held = gate()
+  first.orca.turns = [
+    {
+      answer: '已回复',
+      during: async () => {
+        await first.callTool('qq_reply', { chat_id: 'SENDER1', text: '收到' })
+        await held.opened
+      },
+    },
+  ]
+  first.gateway.receive({ ...messageFrom('SENDER1', 'hello'), messageId: 'm-1' })
+  await waitFor(() => first.gateway.sent.length > 0)
+
+  await first.channel.stop()
+  const second = await startForOrca({ paired: '', after: first })
+  second.target.resume()
+  held.open()
+  await settle()
+  await settle()
+
+  expect(second.gateway.sent).toHaveLength(0)
+})
+
+test('a turn Orca cannot be asked about is kept, and followed up after the next start', async () => {
+  const first = await startForOrca()
+  first.orca.failWait = true
+  first.orca.turn = { outcome: 'success', answer: '晚到的回答' }
+  first.gateway.receive({ ...messageFrom('SENDER1', 'hi'), messageId: 'm-1' })
+  await waitFor(() => first.logged.some(line => line.includes('to be followed up after the next start')))
+  expect(JSON.parse(readFileSync(join(first.stateDir, 'orca-turns.json'), 'utf8'))).toHaveLength(1)
+  expect(first.gateway.sent).toHaveLength(0)
+
+  await first.channel.stop()
+  first.orca.failWait = false
+  const second = await startForOrca({ paired: '', after: first })
+  second.target.resume()
+  await waitFor(() => second.gateway.sent.length > 0)
+
+  expect(second.gateway.sent.map(sent => sent.text)).toEqual(['晚到的回答'])
+})
+
+test('a restart while a second message waits behind one answered with qq_reply still sends the second its answer', async () => {
+  const first = await startForOrca()
+  const one = gate()
+  const two = gate()
+  first.orca.turns = [
+    {
+      answer: 'NO_REPLY',
+      during: async () => {
+        await one.opened
+        await first.callTool('qq_reply', { chat_id: 'SENDER1', text: 'first' })
+        first.clock.now += 1000
+      },
+    },
+    { answer: 'second', during: () => two.opened },
+  ]
+  first.gateway.receive({ ...messageFrom('SENDER1', 'one'), messageId: 'one' })
+  await settle()
+  first.clock.now += 1000
+  first.gateway.receive({ ...messageFrom('SENDER1', 'two'), messageId: 'two' })
+  await settle()
+  first.clock.now += 1000
+  one.open()
+  await settle()
+
+  await first.channel.stop()
+  const second = await startForOrca({ paired: '', after: first })
+  second.clock.now = first.clock.now + 1000
+  second.target.resume()
+  two.open()
+  await waitFor(() => second.gateway.sent.length > 0)
+
+  expect(second.gateway.sent.map(sent => sent.text)).toEqual(['second'])
+})
+
+test('a message that arrives before the turns left from the last start are resumed does not write over them', async () => {
+  const first = await startForOrca()
+  const held = gate()
+  first.orca.turns = [{ answer: 'old', during: () => held.opened }, { answer: 'new' }]
+  first.gateway.receive({ ...messageFrom('SENDER1', 'old'), messageId: 'm-old' })
+  await settle()
+  await first.channel.stop()
+
+  const second = await startForOrca({ paired: '', after: first })
+  second.gateway.receive({ ...messageFrom('SENDER1', 'new'), messageId: 'm-new' })
+  await settle()
+  const saved = JSON.parse(readFileSync(join(first.stateDir, 'orca-turns.json'), 'utf8'))
+  expect(saved.map((turn: { messageId: string }) => turn.messageId).sort()).toEqual(['m-new', 'm-old'])
+  held.open()
+})
+
+test('a turn Orca ends before it answers the Stop still gets only the Stop\'s own words', async () => {
+  const held = gate()
+  const { gateway, orca } = await startForOrca({
+    stopTurn: async () => {
+      held.open()
+      await settle()
+      return true
+    },
+  })
+  orca.turns = [{ outcome: 'cancelled', during: () => held.opened }]
+
+  gateway.receive(messageFrom('SENDER1', 'hello'))
+  await settle()
+  gateway.receive(messageFrom('SENDER1', '停'))
+  await waitFor(() => gateway.sent.length > 0)
+  await settle()
+
+  expect(gateway.sent.map(sent => sent.text)).toEqual(['已叫停 Bot 正在做的这一轮。'])
+})
+
+test('a Stop whose answer QQ refused is not taken again when QQ delivers it again', async () => {
+  let stops = 0
+  const { gateway } = await startForOrca({ stopTurn: async () => (stops++, true) })
+  const stop = messageFrom('SENDER1', '停')
+  gateway.refuse = () => new SendRefusedError('refused')
+  gateway.receive(stop)
+  await settle()
+  gateway.refuse = () => undefined
+  gateway.receive(stop)
+  await settle()
+
+  expect(stops).toBe(1)
+})
+
+test('in a group the answer quotes the message it answers', async () => {
+  const { gateway, orca, stateDir } = await startForOrca()
+  gateway.receive(groupMessageFrom('SENDER1', 'G1', 'register this group'))
+  await settle()
+  approvePairing(stateDir, 'a1b2c3', Date.UTC(2026, 11, 23, 9, 0, 0))
+  await settle()
+  gateway.sent.length = 0
+  orca.turn = { outcome: 'success', answer: '记好了' }
+
+  gateway.receive({ ...groupMessageFrom('SENDER1', 'G1', '晚饭 45'), quoteRef: 'REFIDX_7' })
+  await waitFor(() => gateway.sent.length > 0)
+
+  expect(gateway.sent.map(sent => sent.text)).toEqual(['记好了'])
+  expect(gateway.sent[0]!.content).toEqual({ type: 'text', text: '记好了', quoting: 'REFIDX_7' })
 })
 
 test('finalAnswer takes the last thing the Bot wrote after the message and before the next one', () => {

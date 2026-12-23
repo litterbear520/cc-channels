@@ -8,7 +8,9 @@ The QQ plugin gains a second entry point, `plugins/qq/orca.ts`, that serves an O
 
 ## Consequences
 
-- The `orca` command (`agent send`, `agent wait`, `agent read`, `bot chats`) is the only interface between the Channel and Orca. If Orca changes those commands or their JSON output, `plugins/qq/src/orca-bot.ts` must follow.
+- The `orca` command (`agent send`, `agent wait`, `agent read`, `bot chats`) is the main interface between the Channel and Orca. If Orca changes those commands or their JSON output, `plugins/qq/src/orca-bot.ts` must follow.
+- A Stop from QQ is the one exception: the command line has no Stop, so `plugins/qq/src/orca-runtime.ts` sends `agentSession.cancel` over Orca's local runtime socket, as the chat's Stop button and Orca's connectors do. That interface is Orca's own and undocumented. When an Orca update changes it, only the Stop fails, and the Sender is told to stop the turn in Orca.
+- The turns still to follow up and the times the Bot last replied with `qq_reply` are kept in the state directory, so that after a restart the Channel waits for those turns again without answering one twice.
 - Orca hides a chat message that starts with `<channel source=`, as Claude Code's own Channel notification, so each message starts with a line saying where it came from and keeps the `<channel>` tag in an HTML comment, which Orca does not draw, before the text.
 - Tool names carry a `qq_` prefix, because an Orca Bot has tools from other sources too.
 - The Bot answers with the final message of its turn, as Orca's own connectors post a Bot's prose, so the answer shows in the Home Chat too. The Channel waits on each turn and sends that message to QQ unless it ends with `NO_REPLY` or the Bot already sent the chat something with `qq_reply`. Like Orca's connectors, it takes only what the Bot wrote after its last tool call, and asks once when the turn wrote nothing. Each message's comment and each `qq_reply` result remind the Bot of this, because a Bot keeps the tool instructions it read when its chat began even after they change.
