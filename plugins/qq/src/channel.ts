@@ -125,8 +125,9 @@ const INSTRUCTIONS = [
 const ORCA_TOOL_PREFIX = 'qq_'
 
 const ORCA_INSTRUCTIONS = [
-  'Messages from QQ arrive in your chat as a <channel source="qq" chat_id="..." message_id="..." sender_id="..." ts="..."> ' +
-    'tag around the text. The person writing reads QQ, not this chat.',
+  'Messages from QQ arrive in your chat as a bold line saying where they came from, an HTML comment holding a ' +
+    '<channel source="qq" chat_id="..." message_id="..." sender_id="..." ts="..."> tag, then the text: the tools ' +
+    'need the tag\'s chat_id and message_id. The person writing reads QQ, not this chat.',
   'Answer a message by writing your answer as the final message of your turn: it is sent to that chat in QQ for ' +
     'you, the way the reply tool sends text, and it shows in this chat too. Write it for the person in QQ, with no ' +
     'links to files on this computer. To say nothing, make your final message only NO_REPLY.',

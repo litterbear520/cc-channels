@@ -255,7 +255,7 @@ bun access.ts policy allowlist
 
 ### 消息与工具
 
-消息以普通消息的形式出现在 Bot 的 Home Chat 里，正文用与 Claude Code 方式相同的 `<channel source="qq" chat_id="…" message_id="…" sender_id="…" ts="…">` 标签包着。群消息同样带 `chat_type`、`mentioned` 和 `user`，附件和引用属性也与上文相同。
+消息以普通消息的形式出现在 Bot 的 Home Chat 里：先是一行粗体，写从哪里来（**QQ 私聊**，或群里写的人的名字加 **QQ 群**），然后是一个 HTML 注释，最后是正文。注释里是与 Claude Code 方式相同的 `<channel source="qq" chat_id="…" message_id="…" sender_id="…" ts="…">` 标签。群消息同样带 `chat_type`、`mentioned` 和 `user`，附件和引用属性也与上文相同。Orca 不显示 HTML 注释，所以你在聊天里看到的是每条消息从哪里来、说了什么，Bot 照样读得到标签。标签不能放在最前面：Orca 会把以 `<channel source=` 开头的聊天消息当成 Claude Code 自己的 Channel 通知藏起来。
 
 Bot 看到的工具名带 `qq_` 前缀：`qq_reply`、`qq_recall`、`qq_download_attachment`，参数与 `reply`、`recall`、`download_attachment` 一样。
 

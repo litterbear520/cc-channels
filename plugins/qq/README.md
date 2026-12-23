@@ -255,7 +255,7 @@ A minimal LaunchAgent (`~/Library/LaunchAgents/com.cc-channels.qq-orca.plist`):
 
 ### Messages and tools
 
-Messages appear in the Bot's Home Chat as ordinary messages, wrapped in the same `<channel source="qq" chat_id="…" message_id="…" sender_id="…" ts="…">` tag as in Claude Code, with `chat_type`, `mentioned` and `user` on Group chat messages and the same attachment and quote attributes.
+Messages appear in the Bot's Home Chat as ordinary messages: a bold line saying where it came from (**QQ 私聊**, or the writer's name and **QQ 群**), an HTML comment, then the text. The comment holds the same `<channel source="qq" chat_id="…" message_id="…" sender_id="…" ts="…">` tag as in Claude Code, with `chat_type`, `mentioned` and `user` on Group chat messages and the same attachment and quote attributes. Orca draws no HTML comment, so you see where each message came from and what it says, and the Bot still reads the tag. The tag cannot come first: Orca hides a chat message that starts with `<channel source=`, taking it for Claude Code's own Channel notification.
 
 The Bot's tools carry a `qq_` prefix: `qq_reply`, `qq_recall` and `qq_download_attachment`. Their parameters match `reply`, `recall` and `download_attachment`.
 

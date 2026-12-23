@@ -138,25 +138,44 @@ async function startForOrca({ paired = 'SENDER1' as string | undefined, configur
   return { channel, gateway, orca, stateDir, logged, clock, mcp, callTool }
 }
 
-test('a paired Sender\'s message goes into the Bot\'s Home Chat inside a <channel> tag', async () => {
+test('a paired Sender\'s message goes into the Bot\'s Home Chat with its <channel> tag in a comment', async () => {
   const { gateway, orca } = await startForOrca()
 
   gateway.receive({ ...messageFrom('SENDER1', '记一笔：午饭 30'), messageId: 'm-1' })
   await settle()
 
   expect(orca.sent).toHaveLength(1)
-  expect(orca.sent[0]).toStartWith('<channel source="qq" chat_id="SENDER1" message_id="m-1" sender_id="SENDER1"')
-  expect(orca.sent[0]).toContain('\n记一笔：午饭 30\n</channel>')
+  // Orca hides a chat message that starts with <channel source=, so the owner would not see it.
+  expect(orca.sent[0]).not.toStartWith('<channel')
+  expect(orca.sent[0]).toStartWith('**QQ 私聊**\n\n<!-- <channel source="qq" chat_id="SENDER1" message_id="m-1" sender_id="SENDER1"')
+  expect(orca.sent[0]).toEndWith('> -->\n\n记一笔：午饭 30')
   const send = orca.calls.find(call => call[1] === 'send')!
   expect(send[2]).toBe(`orca_session_id:${HOME_CHAT}`)
 })
 
-test('a group message carries chat_type, mentioned and the writer\'s name, as in a Claude Code session', () => {
+test('a group message names its writer for the owner and carries chat_type, mentioned and user, as in a Claude Code session', () => {
   const text = formatEvent({
     content: 'hi',
     meta: { chat_id: 'group:G1', message_id: 'm-2', sender_id: 'S', chat_type: 'group', mentioned: 'false', user: 'Bear' },
   })
-  expect(text).toBe('<channel source="qq" chat_id="group:G1" message_id="m-2" sender_id="S" chat_type="group" mentioned="false" user="Bear">\nhi\n</channel>')
+  expect(text).toBe(
+    '**Bear · QQ 群**\n\n<!-- <channel source="qq" chat_id="group:G1" message_id="m-2" sender_id="S" chat_type="group" mentioned="false" user="Bear"> -->\n\nhi',
+  )
+})
+
+test('a group writer\'s name keeps its Markdown marks, escaped, and an empty one leaves only the group', () => {
+  const line = (user: string) =>
+    formatEvent({ content: 'hi', meta: { chat_id: 'group:G1', message_id: 'm', chat_type: 'group', user } }).split('\n')[0]
+  expect(line('a_b')).toBe('**a\\_b · QQ 群**')
+  expect(line('ab')).toBe('**ab · QQ 群**')
+  expect(line('***')).toBe('**\\*\\*\\* · QQ 群**')
+  expect(line('  ')).toBe('**QQ 群**')
+})
+
+test('a problem report says it comes from the QQ Channel', () => {
+  expect(formatEvent({ content: 'not connected', meta: { kind: 'status' } })).toBe(
+    '**QQ 通道**\n\n<!-- <channel source="qq" kind="status"> -->\n\nnot connected',
+  )
 })
 
 test('the Bot sees the tools with a qq_ prefix, and qq_reply sends to QQ', async () => {
@@ -259,7 +278,8 @@ test('of two messages queued in one chat and both answered with a final message,
 
   gateway.receive({ ...messageFrom('SENDER1', 'one'), messageId: 'm-1' })
   gateway.receive({ ...messageFrom('SENDER1', 'two'), messageId: 'm-2' })
-  await settle()
+  // The second turn outlasts one settle, so wait for its answer to have had time to go out.
+  for (let waited = 0; gateway.sent.length < 2 && waited < 500; waited += 15) await settle()
 
   expect(orca.sent).toHaveLength(2)
   expect(gateway.sent.map(sent => sent.text)).toEqual(['first', 'second'])

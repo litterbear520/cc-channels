@@ -35,15 +35,28 @@ interface ReadEntry {
 /** Text that cannot end the attribute or the tag it goes in. */
 const attribute = (value: string) => value.replace(/[<>"&\p{Cc}]/gu, '')
 
+/** A name shown as written in the bold line it goes in: Markdown's marks are escaped, not dropped. */
+const shownName = (value: string) => attribute(value).trim().replace(/[\\`*_[\]~|#]/g, '\\$&')
+
 /**
- * The event as the Bot reads it: the same <channel> tag Claude Code shows a
- * Claude Code session, so that the tools' descriptions hold for both.
+ * The event as the Bot reads it, and as its owner sees it in the Orca chat: a
+ * bold line saying where it came from, then the same <channel> tag Claude
+ * Code shows a Claude Code session inside an HTML comment, then the text. Orca
+ * hides a chat message that starts with `<channel source=` (it takes it for
+ * Claude Code's own channel notification) and draws no HTML comment, so the
+ * owner sees the line and the text and the Bot reads all three. The comment
+ * comes before the text so that a code fence the text leaves open cannot show
+ * it.
  */
 export function formatEvent(event: ChannelEvent): string {
-  const attributes = Object.entries({ source: 'qq', ...event.meta })
+  const { meta } = event
+  const attributes = Object.entries({ source: 'qq', ...meta })
     .map(([key, value]) => `${key}="${attribute(value)}"`)
     .join(' ')
-  return `<channel ${attributes}>\n${event.content}\n</channel>`
+  const name = meta.user ? shownName(meta.user) : ''
+  const where =
+    meta.kind === 'status' ? 'QQ 通道' : meta.chat_type === 'group' ? `${name ? `${name} · ` : ''}QQ 群` : 'QQ 私聊'
+  return `**${where}**\n\n<!-- <channel ${attributes}> -->\n\n${event.content}`
 }
 
 /** Where the given inbound message's own tag is: the first entry that carries its ID, or -1. */
