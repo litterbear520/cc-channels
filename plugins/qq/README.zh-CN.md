@@ -259,7 +259,7 @@ bun access.ts policy allowlist
 
 Bot 看到的工具名带 `qq_` 前缀：`qq_reply`、`qq_recall`、`qq_download_attachment`，参数与 `reply`、`recall`、`download_attachment` 一样。
 
-Bot 这一轮结束时如果没有用 `qq_reply` 往那个聊天发过消息，Channel 会把它这一轮的最后一句发到 QQ。最后一句是 `NO_REPLY` 或以它结尾（这是 Orca 让 Bot 不说话的标记）时，什么都不发。这一轮失败时，Sender 会收到“这条消息没有处理完（<原因>），请稍后再发一次。”。Orca 不收消息时（例如 Bot 已暂停或 Orca 没在运行），Channel 共试 4 次，中间分别等 2、5、15 秒，仍不行就给 Sender 发“这条消息没能交给 Bot，请稍后再发一次。”。
+Bot 回答一条消息时，把回答写成这一轮的最后一句，所以回答在 Home Chat 里也看得到。Channel 把这最后一句发到 QQ；最后一句是 `NO_REPLY` 或以它结尾（这是 Orca 让 Bot 不说话的标记）时，什么都不发。Bot 只在发图片和文件、引用消息或给别的聊天发消息时才用 `qq_reply`；这样给一个聊天发过回答以后，它的最后一句就不再发到那里。这一轮失败时，Sender 会收到“这条消息没有处理完（<原因>），请稍后再发一次。”。这一轮做的事太多、那条消息已经不在 `orca agent read` 返回的最近 100 条里时，Channel 分不出哪一句是回答，改发“这一轮做的事太多，回答没能转回 QQ，请到 Orca 里看。”。Orca 不收消息时（例如 Bot 已暂停或 Orca 没在运行），Channel 共试 4 次，中间分别等 2、5、15 秒，仍不行就给 Sender 发“这条消息没能交给 Bot，请稍后再发一次。”。
 
 ### 差异与限制
 

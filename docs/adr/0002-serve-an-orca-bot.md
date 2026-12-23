@@ -10,7 +10,7 @@ The QQ plugin gains a second entry point, `plugins/qq/orca.ts`, that serves an O
 
 - The `orca` command (`agent send`, `agent wait`, `agent read`, `bot chats`) is the only interface between the Channel and Orca. If Orca changes those commands or their JSON output, `plugins/qq/src/orca-bot.ts` must follow.
 - Tool names carry a `qq_` prefix, because an Orca Bot has tools from other sources too.
-- A Bot can finish a turn without calling `qq_reply`, so the Channel waits on each turn and sends the Bot's final message to QQ when nothing was sent, unless that message ends with `NO_REPLY`.
+- The Bot answers with the final message of its turn, as Orca's own connectors post a Bot's prose, so the answer shows in the Home Chat too. The Channel waits on each turn and sends that message to QQ unless it ends with `NO_REPLY` or the Bot already sent the chat something with `qq_reply`.
 - There is no permission prompt relay in Orca Bot mode; Orca's own settings govern the Bot's permissions.
 - Because QQ delivers every message to every connection of a bot, one QQ bot cannot serve a Claude Code session and an Orca Bot at the same time.
 

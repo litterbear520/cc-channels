@@ -14,7 +14,7 @@ import { credentials, groupMessageFrom, messageFrom, settle } from './start-chan
 const HOME_CHAT = 'home-chat-1'
 
 /** How one turn ends: its final message and outcome, what the Bot does while it runs, or how Orca ends it. */
-type Turn = { outcome?: string; answer?: string; status?: string; during?: () => Promise<void> }
+type Turn = { outcome?: string; answer?: string; status?: string; tools?: number; during?: () => Promise<void> }
 
 /**
  * A fake `orca` command line for one Bot. It records every call, answers
@@ -58,6 +58,7 @@ class FakeOrca {
       const verdict = this.turnsRun.then(async () => {
         if (turn?.status) return { status: turn.status }
         this.entries.push({ kind: 'message', role: 'user', text })
+        for (let i = 0; i < (turn?.tools ?? 0); i++) this.entries.push({ kind: 'tool', role: 'assistant', text: '' })
         await (turn ? turn.during : this.duringTurn)?.()
         const { answer, outcome = 'success' } = turn ?? this.turn
         if (answer !== undefined) this.entries.push({ kind: 'message', role: 'assistant', text: answer })
@@ -68,7 +69,10 @@ class FakeOrca {
       return json({ status: 'accepted', receipt: { requestId } })
     }
     if (group === 'agent' && command === 'wait') return json(await this.verdicts.get(args[2]!))
-    if (group === 'agent' && command === 'read') return json({ entries: this.entries, state: 'done' })
+    if (group === 'agent' && command === 'read') {
+      const limit = Number(args[args.indexOf('--limit') + 1] ?? 20)
+      return json({ entries: this.entries.slice(-limit), state: 'done' })
+    }
     return { code: 1, stdout: '', stderr: `unexpected orca ${args.join(' ')}` }
   }
 }
@@ -170,6 +174,20 @@ test('the Bot sees the tools with a qq_ prefix, and qq_reply sends to QQ', async
   expect(gateway.sent.map(sent => sent.text)).toEqual(['pong'])
 })
 
+test('the Bot is told to answer with its final message and keep qq_reply for files, quotes and other chats', async () => {
+  const { mcp } = await startForOrca()
+
+  const { instructions } = await mcp('initialize', {
+    protocolVersion: '2025-11-25',
+    capabilities: {},
+    clientInfo: { name: 'antigravity-client', version: '1' },
+  })
+
+  expect(instructions).toContain('Answer a message by writing your answer as the final message of your turn')
+  expect(instructions).toContain('only to send images or files, to quote a message, or to write to another chat')
+  expect(instructions).not.toContain('Answer them with the qq_reply tool')
+})
+
 test('a turn that ends with a written answer and no reply has that answer sent to QQ', async () => {
   const { gateway, orca, logged } = await startForOrca()
   orca.turn = { outcome: 'success', answer: '今天是星期三。' }
@@ -223,6 +241,39 @@ test('of two messages queued in one chat, the second has its own answer sent alt
 
   expect(orca.sent).toHaveLength(2)
   expect(gateway.sent.map(sent => sent.text)).toEqual(['first', 'second'])
+})
+
+test('of two messages queued in one chat and both answered with a final message, each answer is sent', async () => {
+  const { gateway, orca, clock } = await startForOrca()
+  orca.turns = [
+    { answer: 'first', during: async () => void (clock.now += 1000) },
+    // Still running when the first answer is sent, as a real second turn is.
+    {
+      answer: 'second',
+      during: async () => {
+        await Bun.sleep(30)
+        clock.now += 1000
+      },
+    },
+  ]
+
+  gateway.receive({ ...messageFrom('SENDER1', 'one'), messageId: 'm-1' })
+  gateway.receive({ ...messageFrom('SENDER1', 'two'), messageId: 'm-2' })
+  await settle()
+
+  expect(orca.sent).toHaveLength(2)
+  expect(gateway.sent.map(sent => sent.text)).toEqual(['first', 'second'])
+})
+
+test('an answer past the entries orca agent read returns tells the Sender to look in Orca', async () => {
+  const { gateway, orca, logged } = await startForOrca()
+  orca.turns = [{ answer: 'answer', tools: 120 }]
+
+  gateway.receive(messageFrom('SENDER1', 'do a lot'))
+  await settle()
+
+  expect(gateway.sent.map(sent => sent.text)).toEqual(['这一轮做的事太多，回答没能转回 QQ，请到 Orca 里看。'])
+  expect(logged.some(line => line.includes('its answer was not found'))).toBe(true)
 })
 
 test('a reply QQ refused does not count, so the written answer is sent', async () => {

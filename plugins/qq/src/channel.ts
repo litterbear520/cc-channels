@@ -127,11 +127,14 @@ const ORCA_TOOL_PREFIX = 'qq_'
 const ORCA_INSTRUCTIONS = [
   'Messages from QQ arrive in your chat as a <channel source="qq" chat_id="..." message_id="..." sender_id="..." ts="..."> ' +
     'tag around the text. The person writing reads QQ, not this chat.',
-  `Answer them with the ${ORCA_TOOL_PREFIX}reply tool, passing the chat_id from the tag. When you answer that way, make ` +
-    'your final message only NO_REPLY. If you end the turn with a written answer and no reply, that final message is ' +
-    'sent to QQ for you the way the reply tool sends text, so it must be written for the person in QQ.',
-  'You can also write first, for example when a worker reports that a task you started from QQ is done: send ' +
-    'the result to the chat_id the task came from.',
+  'Answer a message by writing your answer as the final message of your turn: it is sent to that chat in QQ for ' +
+    'you, the way the reply tool sends text, and it shows in this chat too. Write it for the person in QQ, with no ' +
+    'links to files on this computer. To say nothing, make your final message only NO_REPLY.',
+  `Use the ${ORCA_TOOL_PREFIX}reply tool, with the chat_id from the tag, only to send images or files, to quote a ` +
+    'message, or to write to another chat. Once you have sent a chat its answer with the tool, your final message ' +
+    'is not sent there, so put the whole answer in the tool call and end with NO_REPLY.',
+  `You can also write first with ${ORCA_TOOL_PREFIX}reply, for example when a worker reports that a task you ` +
+    'started from QQ is done: send the result to the chat_id the task came from.',
   `A tag with attachment_count carries images or files: call ${ORCA_TOOL_PREFIX}download_attachment with its chat_id ` +
     'and message_id, then read the paths it returns. A voice message reads [voice: …] with what QQ heard in it.',
   'A tag with chat_type="group" comes from a QQ group, and user names who wrote it. mentioned="false" means ' +
@@ -506,12 +509,15 @@ export function createChannel({
     text,
     filePaths,
     replyTo,
+    byChannel = false,
   }: {
     chatId: string
     text: string
     filePaths: string[]
     /** The ID of the inbound message the answer should quote. */
     replyTo?: string
+    /** Sent by the Channel for an Orca Bot, not by the Bot: it does not count as the Bot having answered. */
+    byChannel?: boolean
   }): Promise<string> {
     assertAllowed(chatId)
     // Another chat's message is treated like a forgotten one.
@@ -564,9 +570,11 @@ export function createChannel({
         const id = await part.send()
         sentIds.push(id)
         rememberSent(chatId, id)
-        lastReplyAt.set(chatId, triedAt)
+        if (!byChannel) lastReplyAt.set(chatId, triedAt)
       } catch (error) {
-        if (error instanceof DeliveryUnconfirmedError || error instanceof DeliveryUnknownError) lastReplyAt.set(chatId, triedAt)
+        if (!byChannel && (error instanceof DeliveryUnconfirmedError || error instanceof DeliveryUnknownError)) {
+          lastReplyAt.set(chatId, triedAt)
+        }
         const before = sentIds.length > 0 ? `, after ${describeSent(sentIds)}` : ''
         const rest = parts.length - sentIds.length - 1
         const after = rest > 0 ? `; the ${rest} ${rest === 1 ? 'message' : 'messages'} after it were not tried` : ''
@@ -593,8 +601,8 @@ export function createChannel({
   }
 
   /**
-   * When reply last sent to each chat something that reached QQ or may have,
-   * so that an Orca Bot's unsent answer can be told apart.
+   * When the Orca Bot's reply tool last sent each chat something that reached
+   * QQ or may have, so that a turn it answered with the tool is told apart.
    */
   const lastReplyAt = new Map<string, number>()
 
@@ -848,7 +856,7 @@ export function createChannel({
       return (lastReplyAt.get(chatId) ?? -Infinity) >= since
     },
     sendText(chatId, text) {
-      return reply({ chatId, text, filePaths: [] })
+      return reply({ chatId, text, filePaths: [], byChannel: true })
     },
   }
 }

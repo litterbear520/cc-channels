@@ -259,7 +259,7 @@ Messages appear in the Bot's Home Chat as ordinary messages, wrapped in the same
 
 The Bot's tools carry a `qq_` prefix: `qq_reply`, `qq_recall` and `qq_download_attachment`. Their parameters match `reply`, `recall` and `download_attachment`.
 
-If the Bot finishes a turn without calling `qq_reply` for that chat, the Channel sends the Bot's final message of that turn to QQ. If that final message is `NO_REPLY` or ends with it (Orca's marker for staying silent), nothing is sent. If the turn fails, the Sender receives "这条消息没有处理完（<reason>），请稍后再发一次。" in QQ. If Orca does not take the message (for example, the Bot is paused or Orca is not running), the Channel tries 4 times, waiting 2, 5 and 15 seconds between tries, and then sends "这条消息没能交给 Bot，请稍后再发一次。" to the Sender.
+The Bot answers a message by writing its answer as the final message of its turn, so the answer also shows in the Home Chat. The Channel sends that final message to QQ, unless it is `NO_REPLY` or ends with it (Orca's marker for staying silent). The Bot uses `qq_reply` only to send images or files, to quote a message or to write to another chat; once it has sent a chat its answer that way, its final message is not sent there. If the turn fails, the Sender receives "这条消息没有处理完（<reason>），请稍后再发一次。" in QQ. If the turn ran so long that the message is no longer among the last 100 entries `orca agent read` returns, the Channel cannot tell which message is the answer and sends "这一轮做的事太多，回答没能转回 QQ，请到 Orca 里看。" instead. If Orca does not take the message (for example, the Bot is paused or Orca is not running), the Channel tries 4 times, waiting 2, 5 and 15 seconds between tries, and then sends "这条消息没能交给 Bot，请稍后再发一次。" to the Sender.
 
 ### Differences and limits
 

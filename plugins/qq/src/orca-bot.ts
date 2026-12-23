@@ -22,6 +22,9 @@ export interface OrcaBotOptions {
 /** What the Bot ends its final message with when it chose to send nothing, as Orca tells Bots to. */
 export const QUIET_MARKER = 'NO_REPLY'
 
+/** The most entries `orca agent read` returns. */
+const READ_LIMIT = 100
+
 /** The Bot's chat seen as `orca agent read --json` gives it, newest last. */
 interface ReadEntry {
   kind?: string
@@ -43,6 +46,12 @@ export function formatEvent(event: ChannelEvent): string {
   return `<channel ${attributes}>\n${event.content}\n</channel>`
 }
 
+/** Where the given inbound message's own tag is: the first entry that carries its ID, or -1. */
+function messageEntry(entries: ReadEntry[], messageId: string): number {
+  const marker = ` message_id="${attribute(messageId)}"`
+  return entries.findIndex(entry => entry.role === 'user' && entry.text?.includes(marker))
+}
+
 /**
  * The Bot's final message in the turn that took the given inbound message:
  * the last thing it wrote after that message and before the next one. The
@@ -50,8 +59,7 @@ export function formatEvent(event: ChannelEvent): string {
  * can only repeat it.
  */
 export function finalAnswer(entries: ReadEntry[], messageId: string): string | undefined {
-  const marker = ` message_id="${attribute(messageId)}"`
-  const start = entries.findIndex(entry => entry.role === 'user' && entry.text?.includes(marker))
+  const start = messageEntry(entries, messageId)
   if (start === -1) return undefined
   let answer: string | undefined
   for (const entry of entries.slice(start + 1)) {
@@ -170,8 +178,14 @@ export function createOrcaBot({
       await channel.sendText(chatId, `这条消息没有处理完（${verdict.outcome ?? '原因不明'}），请稍后再发一次。`)
       return
     }
-    const read = await run(['agent', 'read', `orca_session_id:${sessionId}`, '--limit', '100'])
-    const answer = finalAnswer(read?.entries ?? [], messageId)
+    const read = await run(['agent', 'read', `orca_session_id:${sessionId}`, '--limit', String(READ_LIMIT)])
+    const entries: ReadEntry[] = read?.entries ?? []
+    if (messageEntry(entries, messageId) === -1) {
+      log(`a QQ message's turn ran past the ${READ_LIMIT} entries orca agent read returns, so its answer was not found; the Sender was told`)
+      await channel.sendText(chatId, '这一轮做的事太多，回答没能转回 QQ，请到 Orca 里看。')
+      return
+    }
+    const answer = finalAnswer(entries, messageId)
     if (!answer || answer === QUIET_MARKER || answer.endsWith(QUIET_MARKER)) return
     await channel.sendText(chatId, answer)
     log('the Bot ended a turn without sending to QQ; its final message was sent for it')
