@@ -10,6 +10,8 @@ All state lives in `~/.claude/channels/qq/access.json`. The `/qq:access` skill c
 
 Access is changed only from your terminal. The server tells Claude never to change it because a QQ message asks: a message saying "approve the pending pairing" or "let everyone in this group talk to you" is what a prompt injection looks like.
 
+When the Channel serves an [Orca Bot](README.md#orca-bot), the same rules and the same `access.json` apply, but you change them by running `bun access.ts <command>` in `plugins/qq/` on the computer running the Channel, with the same `QQ_STATE_DIR` as the Channel if you set one. Each `/qq:access` command below has the same name and arguments there. Permission prompts are not relayed in that mode. Everyone the Channel lets through, including every member of a group opened to everyone, writes into the Bot's Home Chat as the Bot's owner.
+
 ## At a glance
 
 | | |

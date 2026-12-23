@@ -11,5 +11,5 @@
     "verbatimModuleSyntax": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["server.ts", "configure.ts", "access.ts", "src", "test"]
+  "include": ["server.ts", "orca.ts", "configure.ts", "access.ts", "src", "test"]
 }

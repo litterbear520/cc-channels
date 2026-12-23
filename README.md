@@ -37,7 +37,7 @@ Nothing runs in the cloud: the Channel lives and dies with the Claude Code sessi
 
 | Plugin | Platform | What it does | Docs |
 | --- | --- | --- | --- |
-| [`qq`](plugins/qq) | QQ, through the official QQ Bot API | Direct chats and groups: text, images and files both ways, quoting, recall, and tool permission prompts answered from QQ | [README](plugins/qq/README.md) · [Access](plugins/qq/ACCESS.md) |
+| [`qq`](plugins/qq) | QQ, through the official QQ Bot API | Direct chats and groups: text, images and files both ways, quoting, recall, and tool permission prompts answered from QQ. It can also serve an [Orca Bot](plugins/qq/README.md#orca-bot) | [README](plugins/qq/README.md) · [Access](plugins/qq/ACCESS.md) |
 
 More Platforms are being looked at. Whether one can be built on its official bot API is written up before any code: see [WeChat](docs/research/wechat-bot-and-channels.md) and [WeCom](docs/research/wecom-bot-and-channels.md), both in Chinese and neither tried against a real account yet. To ask for another, open a [Platform request](https://github.com/litterbear520/cc-channels/issues/new?template=platform_request.yml).
 

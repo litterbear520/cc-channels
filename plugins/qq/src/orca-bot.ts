@@ -1,0 +1,214 @@
+import type { Channel, ChannelEvent, OrcaBotTarget } from './channel.ts'
+
+/** Runs the `orca` command line with the given arguments. */
+export type OrcaCommand = (args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>
+
+export interface OrcaBotOptions {
+  /** The Bot's name, as `orca bot list` shows it. */
+  bot: string
+  orca: OrcaCommand
+  /** The command that approves a Pairing code on this computer. */
+  approveCommand: (code: string) => string
+  log?: (line: string) => void
+  now?: () => number
+  /** Waits between attempts to pass a message on while Orca is not answering. Injected by tests. */
+  retryDelaysMs?: number[]
+  /** The longest one `orca agent wait` may take, in seconds; Orca allows up to 600. */
+  waitSeconds?: number
+  /** How many times to wait again for a turn that is still running. */
+  waitRounds?: number
+}
+
+/** What the Bot ends its final message with when it chose to send nothing, as Orca tells Bots to. */
+export const QUIET_MARKER = 'NO_REPLY'
+
+/** The Bot's chat seen as `orca agent read --json` gives it, newest last. */
+interface ReadEntry {
+  kind?: string
+  role?: string
+  text?: string
+}
+
+/** Text that cannot end the attribute or the tag it goes in. */
+const attribute = (value: string) => value.replace(/[<>"&\p{Cc}]/gu, '')
+
+/**
+ * The event as the Bot reads it: the same <channel> tag Claude Code shows a
+ * Claude Code session, so that the tools' descriptions hold for both.
+ */
+export function formatEvent(event: ChannelEvent): string {
+  const attributes = Object.entries({ source: 'qq', ...event.meta })
+    .map(([key, value]) => `${key}="${attribute(value)}"`)
+    .join(' ')
+  return `<channel ${attributes}>\n${event.content}\n</channel>`
+}
+
+/**
+ * The Bot's final message in the turn that took the given inbound message:
+ * the last thing it wrote after that message and before the next one. The
+ * message's own tag is the first entry that carries its ID; a later message
+ * can only repeat it.
+ */
+export function finalAnswer(entries: ReadEntry[], messageId: string): string | undefined {
+  const marker = ` message_id="${attribute(messageId)}"`
+  const start = entries.findIndex(entry => entry.role === 'user' && entry.text?.includes(marker))
+  if (start === -1) return undefined
+  let answer: string | undefined
+  for (const entry of entries.slice(start + 1)) {
+    if (entry.role === 'user') break
+    if (entry.role === 'assistant' && (entry.kind ?? 'message') === 'message' && entry.text?.trim()) answer = entry.text.trim()
+  }
+  return answer
+}
+
+class OrcaCommandError extends Error {}
+
+/**
+ * Connects the Channel to an Orca Bot through the `orca` command line: each
+ * message goes into the Bot's Home Chat as the owner's own words, and a turn
+ * that ends without the Bot sending anything to QQ has its final message sent
+ * there for it.
+ */
+export function createOrcaBot({
+  bot,
+  orca,
+  approveCommand,
+  log = () => {},
+  now = Date.now,
+  retryDelaysMs = [2000, 5000, 15000],
+  waitSeconds = 600,
+  waitRounds = 6,
+}: OrcaBotOptions): OrcaBotTarget & { attach(channel: Channel): void } {
+  let channel: Channel | undefined
+  /** The Home Chat's session ID, looked up again when Orca no longer takes it. */
+  let homeChat: string | undefined
+  /**
+   * When the turn of the message sent before the latest one was seen to end.
+   * The Home Chat takes one turn at a time, in order, so a reply made before
+   * that belongs to an earlier message.
+   */
+  let previousTurnEnded: Promise<number> = Promise.resolve(-Infinity)
+
+  async function run(args: string[]): Promise<any> {
+    const { code, stdout, stderr } = await orca([...args, '--json'])
+    let parsed: any
+    try {
+      parsed = JSON.parse(stdout)
+    } catch {
+      throw new OrcaCommandError(`orca ${args[0]} ${args[1]} failed (exit ${code}): ${(stderr || stdout).trim().slice(0, 300)}`)
+    }
+    if (parsed?.ok === false) {
+      throw new OrcaCommandError(`orca ${args[0]} ${args[1]}: ${parsed.error?.message ?? 'refused'}`)
+    }
+    return parsed?.result ?? parsed
+  }
+
+  async function findHomeChat(): Promise<string> {
+    const result = await run(['bot', 'chats', '--bot', bot])
+    const home = (result?.chats ?? []).find((chat: any) => chat.home && !chat.closed)
+    if (!home?.id) throw new OrcaCommandError(`Orca lists no open Home Chat for the bot ${bot}; check its name with orca bot list`)
+    homeChat = home.id
+    return home.id
+  }
+
+  /** Sends the text into the Home Chat and returns the request ID to wait on. */
+  async function send(text: string): Promise<{ requestId: string; sessionId: string }> {
+    const sessionId = homeChat ?? (await findHomeChat())
+    try {
+      const result = await run(['agent', 'send', `orca_session_id:${sessionId}`, text])
+      const requestId = result?.receipt?.requestId ?? result?.requestId
+      if (result?.status !== 'accepted' || !requestId) throw new OrcaCommandError(`Orca did not take the message: ${JSON.stringify(result).slice(0, 300)}`)
+      return { requestId, sessionId }
+    } catch (error) {
+      // The Home Chat may have been replaced; the next try looks it up again.
+      homeChat = undefined
+      throw error
+    }
+  }
+
+  async function sendWithRetries(text: string): Promise<{ requestId: string; sessionId: string }> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await send(text)
+      } catch (error) {
+        if (attempt >= retryDelaysMs.length) throw error
+        log(`could not pass a message to Orca, trying again: ${error instanceof Error ? error.message : error}`)
+        await Bun.sleep(retryDelaysMs[attempt]!)
+      }
+    }
+  }
+
+  async function waitForTurn(requestId: string): Promise<any> {
+    for (let round = 0; round < waitRounds; round++) {
+      const { stdout } = await orca(['agent', 'wait', requestId, '--timeout', String(waitSeconds), '--json'])
+      const verdict = JSON.parse(stdout)?.result
+      if (verdict?.status !== 'timed_out') return verdict
+    }
+    return { status: 'timed_out' }
+  }
+
+  /** After the turn, sends the Bot's final message to QQ if it sent nothing there itself. */
+  async function followUp(
+    verdict: any,
+    since: number,
+    sessionId: string,
+    chatId: string,
+    messageId: string,
+  ) {
+    if (!channel) return
+    if (verdict?.status === 'refused' || verdict?.status === 'fenced') {
+      log(`Orca took a QQ message but its turn ended as ${verdict.status}; the Sender was told`)
+      await channel.sendText(chatId, '这条消息没能交给 Bot，请稍后再发一次。')
+      return
+    }
+    if (verdict?.status !== 'done' && verdict?.status !== 'shared') {
+      log(`a QQ message's turn ended as ${verdict?.status ?? 'unknown'}; nothing was sent for it`)
+      return
+    }
+    if (channel.repliedSince(chatId, since)) return
+    if (verdict.status === 'done' && verdict.outcome !== 'success') {
+      await channel.sendText(chatId, `这条消息没有处理完（${verdict.outcome ?? '原因不明'}），请稍后再发一次。`)
+      return
+    }
+    const read = await run(['agent', 'read', `orca_session_id:${sessionId}`, '--limit', '100'])
+    const answer = finalAnswer(read?.entries ?? [], messageId)
+    if (!answer || answer === QUIET_MARKER || answer.endsWith(QUIET_MARKER)) return
+    await channel.sendText(chatId, answer)
+    log('the Bot ended a turn without sending to QQ; its final message was sent for it')
+  }
+
+  return {
+    attach(attached) {
+      channel = attached
+    },
+    approveCommand,
+    async deliver(event) {
+      const sentAt = now()
+      const { chat_id: chatId, message_id: messageId } = event.meta
+      let sent: { requestId: string; sessionId: string }
+      try {
+        sent = await sendWithRetries(formatEvent(event))
+      } catch (error) {
+        // A problem report has no chat to tell, and a message's Sender would otherwise hear nothing.
+        if (!chatId || !channel) throw error
+        log(`could not pass a message to the Bot: ${error instanceof Error ? error.message : error}`)
+        await channel.sendText(chatId, '这条消息没能交给 Bot，请稍后再发一次。')
+        return
+      }
+      const { requestId, sessionId } = sent
+      // A problem report has no chat to answer in.
+      if (!chatId || !messageId) return
+      const earlierTurnEnded = previousTurnEnded
+      const turn = waitForTurn(requestId)
+      previousTurnEnded = turn.then(now, now)
+      void (async () => {
+        const verdict = await turn
+        // A shared turn is the earlier message's own, so only the send time divides it.
+        const since = verdict?.status === 'shared' ? sentAt : Math.max(sentAt, await earlierTurnEnded)
+        await followUp(verdict, since, sessionId, chatId, messageId)
+      })().catch(error =>
+        log(`could not check whether the Bot answered in QQ: ${error instanceof Error ? error.message : error}`),
+      )
+    },
+  }
+}

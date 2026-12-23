@@ -1,6 +1,6 @@
 # cc-channels
 
-A Claude Code plugin marketplace that connects instant-messaging platforms to a running Claude Code session, one plugin per platform.
+A Claude Code plugin marketplace that connects instant-messaging platforms to a running Claude Code session, one plugin per platform. The QQ plugin can also serve an Orca Bot.
 
 ## Language
 
@@ -9,8 +9,16 @@ An instant-messaging service whose users talk to Claude Code through this projec
 _Avoid_: 渠道, channel, IM
 
 **Channel**:
-The MCP server inside one plugin that pushes a Platform's messages into a Claude Code session. Each plugin has exactly one.
+The program inside one plugin that passes a Platform's messages into a Claude Code session, or into an Orca Bot, and gives it the tools to answer. Each plugin has exactly one.
 _Avoid_: 渠道, bridge, connector
+
+**Orca Bot**:
+A bot in the Orca app, with its own agent (such as Claude Code or Antigravity) and its own Home Chat. The QQ plugin's `orca.ts` runs the Channel for one Orca Bot instead of a Claude Code session: it sends each message into the Home Chat with the `orca` command and serves the tools over local HTTP.
+_Avoid_: Orca agent, Orca session
+
+**Home Chat**:
+The one chat an Orca Bot keeps open for its owner. The Channel sends every QQ message there.
+_Avoid_: main chat, default chat
 
 **Sender**:
 The person who wrote an inbound message, identified by the Platform's own user ID. Access is decided per Sender: a Group chat hears only allowlisted Senders unless the Claude Code user has opened that one group to all its members.
@@ -45,7 +53,7 @@ QQ's session on the bot's WebSocket connection, which a reconnect, or a restart 
 _Avoid_: session (unqualified), connection
 
 **Received log**:
-The file in the state directory with one line for each message the Channel passed on to the Claude Code session, kept for 7 days.
+The file in the state directory with one line for each message the Channel passed on to the Claude Code session or Orca Bot, kept for 7 days.
 _Avoid_: inbox (that is the directory of downloaded attachments), history
 
 **Sent log**:

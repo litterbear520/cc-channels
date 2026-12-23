@@ -1,0 +1,17 @@
+# Serve an Orca Bot from the QQ plugin
+
+The QQ plugin gains a second entry point, `plugins/qq/orca.ts`, that serves an Orca Bot and shares all the QQ gateway, access, attachment and logging code with the Claude Code entry point. It passes each inbound message into the Bot's Home Chat through `orca agent send`, and serves the Channel's tools over HTTP on `127.0.0.1` for the Bot to add by URL. We considered three other designs and rejected them:
+
+- **A built-in Orca connector.** Orca's connectors come from a fixed set of sources (Slack, GitHub, Linear, Discord, Telegram, Feishu / Lark and iMessage), and plugins cannot add new ones.
+- **Loading the Claude Code Channel into the Bot.** Orca starts a Bot's Claude Code in non-interactive mode (`stream-json`), where Claude Code ignores `--dangerously-load-development-channels` and does not register the Channel. Claude Code's channels reference says so, and a test with a dummy Channel showed it registering only in an interactive session. The other agents Orca runs, such as Antigravity, have no Channels at all.
+- **Orca Webhooks.** QQ checks a webhook endpoint with an Ed25519 signature made from the bot's AppSecret, which Orca Webhooks cannot answer. A webhook's content reaches a Bot as "information, not instructions", not as the owner's own words. And webhook delivery goes through Orca Cloud instead of staying on the local machine.
+
+## Consequences
+
+- The `orca` command (`agent send`, `agent wait`, `agent read`, `bot chats`) is the only interface between the Channel and Orca. If Orca changes those commands or their JSON output, `plugins/qq/src/orca-bot.ts` must follow.
+- Tool names carry a `qq_` prefix, because an Orca Bot has tools from other sources too.
+- A Bot can finish a turn without calling `qq_reply`, so the Channel waits on each turn and sends the Bot's final message to QQ when nothing was sent, unless that message ends with `NO_REPLY`.
+- There is no permission prompt relay in Orca Bot mode; Orca's own settings govern the Bot's permissions.
+- Because QQ delivers every message to every connection of a bot, one QQ bot cannot serve a Claude Code session and an Orca Bot at the same time.
+
+On 2026-12-23 this was checked on macOS with Orca 1.4.313 and a Bot running on Antigravity (Gemini 4 Neon). Three messages sent back to back with `orca agent send` were answered in order, each in its own turn, and showed in the Home Chat as the owner's. The Bot called a tool served over local HTTP with Chinese text and emoji intact, and read an image by its file path.

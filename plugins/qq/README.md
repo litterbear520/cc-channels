@@ -162,6 +162,112 @@ How long QQ keeps a gateway session that can be resumed has not been measured ag
 
 What was seen against a real bot, including where QQ did not enforce its documented limits, is recorded in [docs/research/qq-bot-and-channels.md](../../docs/research/qq-bot-and-channels.md).
 
+## Orca Bot
+
+The same QQ plugin can serve an Orca Bot instead of a Claude Code session. `orca.ts` stays connected to QQ, delivers each inbound message into the Bot's Home Chat through `orca agent send`, and serves the Channel's tools over HTTP on `127.0.0.1`. Orca treats each message as the Bot owner's own words; when the Bot is busy, Orca queues new messages and handles them in order.
+
+### Setup
+
+Create the QQ bot and copy its AppID and AppSecret as in Quick Setup steps 1–2. Credentials, the allowlist and the logs use the same state directory (`~/.claude/channels/qq/`, or `QQ_STATE_DIR`). Without Claude Code, run these commands in `plugins/qq/`, with the same `QQ_STATE_DIR` and `QQ_ORCA_PORT` as the Channel if you set them:
+
+**1. Save the credentials.**
+
+Skip this if you already configured them with `/qq:configure`.
+
+```sh
+bun configure.ts set <AppID> <AppSecret>
+```
+
+**2. Start the Channel.**
+
+Pass the Bot's name as `orca bot list` shows it:
+
+```sh
+ORCA_BOT=<name> bun orca.ts
+```
+
+**3. Add the tools to the Bot (once).**
+
+The Channel serves its tools at `http://127.0.0.1:<port>/<random-path>/mcp` (default port `18799`, override with `QQ_ORCA_PORT`). The random path is generated on first start and saved in `orca-tools-path` in the state directory, so the URL stays the same. Print the full URL:
+
+```sh
+ORCA_BOT=<name> bun orca.ts url
+```
+
+In Orca, open the Bot's Connectors page, choose **Add by URL** and enter that URL, or add it from the command line:
+
+```sh
+orca bot tools add <url> --name qq --bot <name>
+```
+
+**4. Pair and lock down.**
+
+Send the bot a Direct chat message in QQ. It replies with the command to run in `plugins/qq/` on the computer running the Channel:
+
+```sh
+bun access.ts pair <code>
+```
+
+Once paired, switch the policy to `allowlist` so strangers no longer receive Pairing codes:
+
+```sh
+bun access.ts policy allowlist
+```
+
+The other access commands (`status`, `deny`, `remove`, `group`) work through `bun access.ts` as well.
+
+### Background service
+
+To keep the Channel running, set it up as a LaunchAgent on macOS or a systemd user service on Linux. On macOS, the `PATH` that `launchd` gives a job has no `/usr/local/bin`, so set `ORCA_CLI` to the full path of `orca` (usually `/usr/local/bin/orca`) and give `bun` by its full path (`which bun`).
+
+A minimal LaunchAgent (`~/Library/LaunchAgents/com.cc-channels.qq-orca.plist`):
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.cc-channels.qq-orca</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/homebrew/bin/bun</string>
+    <string>/path/to/cc-channels/plugins/qq/orca.ts</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>ORCA_BOT</key>
+    <string>YOUR_BOT</string>
+    <key>ORCA_CLI</key>
+    <string>/usr/local/bin/orca</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/Users/YOUR_USER/Library/Logs/qq-orca.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/YOUR_USER/Library/Logs/qq-orca.log</string>
+</dict>
+</plist>
+```
+
+### Messages and tools
+
+Messages appear in the Bot's Home Chat as ordinary messages, wrapped in the same `<channel source="qq" chat_id="…" message_id="…" sender_id="…" ts="…">` tag as in Claude Code, with `chat_type`, `mentioned` and `user` on Group chat messages and the same attachment and quote attributes.
+
+The Bot's tools carry a `qq_` prefix: `qq_reply`, `qq_recall` and `qq_download_attachment`. Their parameters match `reply`, `recall` and `download_attachment`.
+
+If the Bot finishes a turn without calling `qq_reply` for that chat, the Channel sends the Bot's final message of that turn to QQ. If that final message is `NO_REPLY` or ends with it (Orca's marker for staying silent), nothing is sent. If the turn fails, the Sender receives "这条消息没有处理完（<reason>），请稍后再发一次。" in QQ. If Orca does not take the message (for example, the Bot is paused or Orca is not running), the Channel tries 4 times, waiting 2, 5 and 15 seconds between tries, and then sends "这条消息没能交给 Bot，请稍后再发一次。" to the Sender.
+
+### Differences and limits
+
+- **Everyone let through writes as the owner.** Orca treats every message the Channel passes on as the Bot owner's own words, so pair only people you would let use the Bot as yourself, and open a group to all its members only if that holds for all of them.
+- **No permission prompt relay.** Orca's own settings govern the Bot's permissions. Text such as `yes <id>` reaches the Bot as an ordinary message.
+- **One target per QQ bot.** QQ delivers each message to every connection of a bot. Do not connect the same QQ bot to a Claude Code session and an Orca Bot at the same time.
+- **Tested environment.** Checked on macOS with Orca 1.4.313 and a Bot running on Antigravity (Gemini 4 Neon): the tools work, Chinese text and emoji pass through intact, and the Bot reads an image by its file path.
+
 ## Troubleshooting
 
 - **The bot does not answer, or only hands out Pairing codes.** The session was started without the flag, or it has exited. Without the flag the server still starts and connects to QQ, but Claude Code drops every message it passes on. The channel is loaded only when "Channels (experimental)" at startup names `plugin:qq@cc-channels`.

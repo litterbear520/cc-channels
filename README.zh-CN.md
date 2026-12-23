@@ -37,7 +37,7 @@
 
 | 插件 | Platform | 功能 | 文档 |
 | --- | --- | --- | --- |
-| [`qq`](plugins/qq) | QQ，使用官方 QQ 机器人 API | 单聊和群聊：双向的文字、图片和文件，引用，撤回，在 QQ 里回答工具权限请求 | [README](plugins/qq/README.zh-CN.md) · [访问控制](plugins/qq/ACCESS.zh-CN.md) |
+| [`qq`](plugins/qq) | QQ，使用官方 QQ 机器人 API | 单聊和群聊：双向的文字、图片和文件，引用，撤回，在 QQ 里回答工具权限请求。也可以接一个 [Orca Bot](plugins/qq/README.zh-CN.md#orca-bot) | [README](plugins/qq/README.zh-CN.md) · [访问控制](plugins/qq/ACCESS.zh-CN.md) |
 
 更多 Platform 在评估中。动手写代码之前，先把"能否基于官方机器人 API 实现"写成调研：见[微信](docs/research/wechat-bot-and-channels.md)和[企业微信](docs/research/wecom-bot-and-channels.md)，两份都还没有在真实账号上验证过。想要别的 Platform，请提一个 [Platform request](https://github.com/litterbear520/cc-channels/issues/new?template=platform_request.yml)。
 

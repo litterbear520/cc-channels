@@ -162,6 +162,112 @@ QQ 把一个会话保留多久、多久之内还能续上，还没有用真机�
 
 对真实机器人的实测结果（包括 QQ 没有按文档执行限制的地方）记录在 [docs/research/qq-bot-and-channels.md](../../docs/research/qq-bot-and-channels.md)。
 
+## Orca Bot
+
+同一个 QQ 插件除了接 Claude Code 会话，也可以接一个 Orca Bot。`orca.ts` 保持与 QQ 的连接，通过 `orca agent send` 把收到的消息送进 Bot 的 Home Chat，并在 `127.0.0.1` 上通过 HTTP 提供 Channel 的工具。Orca 把每条消息当作 Bot 主人本人说的话；Bot 正在忙时，新消息排队按顺序处理。
+
+### 配置
+
+按快速配置第 1–2 步创建 QQ 机器人，记下 AppID 和 AppSecret。凭据、allowlist 和日志共用同一个状态目录（`~/.claude/channels/qq/`，设了 `QQ_STATE_DIR` 时用那个目录）。没有 Claude Code 时，以下命令都在 `plugins/qq/` 目录里运行；设了 `QQ_STATE_DIR` 或 `QQ_ORCA_PORT` 的，要和 Channel 用同样的值：
+
+**1. 写入凭据。**
+
+已经用 `/qq:configure` 配过的跳过这一步。
+
+```sh
+bun configure.ts set <AppID> <AppSecret>
+```
+
+**2. 启动 Channel。**
+
+Bot 名字照 `orca bot list` 显示的写：
+
+```sh
+ORCA_BOT=<名字> bun orca.ts
+```
+
+**3. 把工具加给 Bot（只加一次）。**
+
+Channel 在本机 `http://127.0.0.1:<端口>/<随机路径>/mcp` 上提供工具，端口默认 `18799`，用 `QQ_ORCA_PORT` 修改。随机路径第一次启动时生成，保存在状态目录的 `orca-tools-path` 文件里，以后不变。打印完整地址：
+
+```sh
+ORCA_BOT=<名字> bun orca.ts url
+```
+
+在 Orca 里打开这个 Bot 的 Connectors 页，选 **通过 URL 添加**，填入上面的地址；或者在命令行添加：
+
+```sh
+orca bot tools add <地址> --name qq --bot <名字>
+```
+
+**4. Pairing 并收紧权限。**
+
+在 QQ 里给机器人发一条单聊消息，它会回复一条要在运行这个 Channel 的电脑上、`plugins/qq/` 目录里执行的命令：
+
+```sh
+bun access.ts pair <code>
+```
+
+配对完成后，把策略切到 `allowlist`，陌生人就不会再收到 Pairing 码：
+
+```sh
+bun access.ts policy allowlist
+```
+
+其他访问控制命令（`status`、`deny`、`remove`、`group`）同样通过 `bun access.ts` 执行。
+
+### 后台服务
+
+要让 Channel 一直开着，在 macOS 上做成 LaunchAgent，在 Linux 上做成 systemd 用户服务。macOS 上 `launchd` 给任务的 `PATH` 里没有 `/usr/local/bin`，所以用 `ORCA_CLI` 写出 `orca` 的完整路径（一般是 `/usr/local/bin/orca`），`bun` 也写完整路径（`which bun`）。
+
+最小的 LaunchAgent 配置（`~/Library/LaunchAgents/com.cc-channels.qq-orca.plist`）：
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.cc-channels.qq-orca</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/homebrew/bin/bun</string>
+    <string>/path/to/cc-channels/plugins/qq/orca.ts</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>ORCA_BOT</key>
+    <string>YOUR_BOT</string>
+    <key>ORCA_CLI</key>
+    <string>/usr/local/bin/orca</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/Users/YOUR_USER/Library/Logs/qq-orca.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/YOUR_USER/Library/Logs/qq-orca.log</string>
+</dict>
+</plist>
+```
+
+### 消息与工具
+
+消息以普通消息的形式出现在 Bot 的 Home Chat 里，正文用与 Claude Code 方式相同的 `<channel source="qq" chat_id="…" message_id="…" sender_id="…" ts="…">` 标签包着。群消息同样带 `chat_type`、`mentioned` 和 `user`，附件和引用属性也与上文相同。
+
+Bot 看到的工具名带 `qq_` 前缀：`qq_reply`、`qq_recall`、`qq_download_attachment`，参数与 `reply`、`recall`、`download_attachment` 一样。
+
+Bot 这一轮结束时如果没有用 `qq_reply` 往那个聊天发过消息，Channel 会把它这一轮的最后一句发到 QQ。最后一句是 `NO_REPLY` 或以它结尾（这是 Orca 让 Bot 不说话的标记）时，什么都不发。这一轮失败时，Sender 会收到“这条消息没有处理完（<原因>），请稍后再发一次。”。Orca 不收消息时（例如 Bot 已暂停或 Orca 没在运行），Channel 共试 4 次，中间分别等 2、5、15 秒，仍不行就给 Sender 发“这条消息没能交给 Bot，请稍后再发一次。”。
+
+### 差异与限制
+
+- **放进来的人都以主人的身份说话。** Orca 把 Channel 交过去的每条消息都当作 Bot 主人本人说的话，所以只给你愿意让他以你的身份使用这个 Bot 的人做 Pairing；群里所有人都符合这一点时，才把群对所有成员开放。
+- **不转发权限请求。** Bot 的权限由 Orca 的设置决定，`yes <id>` 这类文字会当作普通消息交给 Bot。
+- **一个 QQ 机器人只接一边。** QQ 会把每条消息发给同一个机器人的所有连接，不要把同一个 QQ 机器人同时接到 Claude Code 会话和 Orca Bot 上。
+- **实测环境。** 在 macOS 上的 Orca 1.4.313、跑在 Antigravity（Gemini 4 Neon）上的 Bot 测过：工具调用正常，中文和表情原样到达，Bot 能按文件路径看图。
+
 ## 排查
 
 - **机器人没反应，或者只会回 Pairing 码。** 会话不是带标志启动的，或者已经退出。不带标志时 server 照样启动并连上 QQ，但它转来的消息都被 Claude Code 丢掉。只有启动时的"Channels (experimental)"提示里出现 `plugin:qq@cc-channels`，channel 才算加载了。

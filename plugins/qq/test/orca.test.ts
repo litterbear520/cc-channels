@@ -1,0 +1,362 @@
+import { expect, test } from 'bun:test'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { approvePairing, changeGroup } from '../src/access.ts'
+import { createChannel } from '../src/channel.ts'
+import { saveCredentials } from '../src/credentials.ts'
+import { SendRefusedError } from '../src/gateway.ts'
+import { createOrcaBot, finalAnswer, formatEvent } from '../src/orca-bot.ts'
+import { removeAfterTest, stopAfterTest } from './cleanup.ts'
+import { FakeQQGateway } from './fake-gateway.ts'
+import { credentials, groupMessageFrom, messageFrom, settle } from './start-channel.ts'
+
+const HOME_CHAT = 'home-chat-1'
+
+/** How one turn ends: its final message and outcome, what the Bot does while it runs, or how Orca ends it. */
+type Turn = { outcome?: string; answer?: string; status?: string; during?: () => Promise<void> }
+
+/**
+ * A fake `orca` command line for one Bot. It records every call, answers
+ * `agent send` with a new request ID, and runs one turn at a time in the order
+ * the messages came, as Orca's Home Chat does: a message shows in the chat
+ * when its turn starts, and the turn ends the way the test says.
+ */
+class FakeOrca {
+  calls: string[][] = []
+  /** The messages the Bot's chat took, in order. */
+  sent: string[] = []
+  homeChats = [HOME_CHAT]
+  /** Set to make `agent send` refuse, as Orca does for a paused Bot or a replaced chat. */
+  refuseSend: string | undefined
+  refuseSendTimes = Infinity
+  /** How a turn ends unless turns has an entry for its message. */
+  turn: { outcome: string; answer?: string } = { outcome: 'success', answer: 'NO_REPLY' }
+  /** Called while a turn runs, before it ends; the test uses it to play the Bot calling a tool. */
+  duringTurn: (() => Promise<void>) | undefined
+  /** How the turn of each message ends, by the order the messages were sent. */
+  turns: Turn[] = []
+  private entries: { kind: string; role: string; text: string }[] = []
+  private turnsRun: Promise<unknown> = Promise.resolve()
+  private verdicts = new Map<string, Promise<unknown>>()
+
+  run = async (args: string[]) => {
+    this.calls.push(args)
+    const json = (result: unknown) => ({ code: 0, stdout: JSON.stringify({ ok: true, result }), stderr: '' })
+    const [group, command] = args
+    if (group === 'bot' && command === 'chats') {
+      return json({ chats: this.homeChats.map((id, index) => ({ id, home: true, closed: index < this.homeChats.length - 1 })) })
+    }
+    if (group === 'agent' && command === 'send') {
+      if (this.refuseSend && this.refuseSendTimes-- > 0) {
+        return { code: 1, stdout: JSON.stringify({ ok: false, error: { message: this.refuseSend } }), stderr: '' }
+      }
+      const text = args[3]!
+      this.sent.push(text)
+      const requestId = `request-${this.sent.length}`
+      const turn = this.turns[this.sent.length - 1]
+      const verdict = this.turnsRun.then(async () => {
+        if (turn?.status) return { status: turn.status }
+        this.entries.push({ kind: 'message', role: 'user', text })
+        await (turn ? turn.during : this.duringTurn)?.()
+        const { answer, outcome = 'success' } = turn ?? this.turn
+        if (answer !== undefined) this.entries.push({ kind: 'message', role: 'assistant', text: answer })
+        return { status: 'done', turn: 'own', outcome }
+      })
+      this.turnsRun = verdict
+      this.verdicts.set(requestId, verdict)
+      return json({ status: 'accepted', receipt: { requestId } })
+    }
+    if (group === 'agent' && command === 'wait') return json(await this.verdicts.get(args[2]!))
+    if (group === 'agent' && command === 'read') return json({ entries: this.entries, state: 'done' })
+    return { code: 1, stdout: '', stderr: `unexpected orca ${args.join(' ')}` }
+  }
+}
+
+/** Starts a Channel that serves an Orca Bot, with one Sender already paired. */
+async function startForOrca({ paired = 'SENDER1' as string | undefined, configured = true } = {}) {
+  const stateDir = mkdtempSync(join(tmpdir(), 'qq-channel-orca-test-'))
+  removeAfterTest(stateDir)
+  if (configured) saveCredentials(stateDir, credentials)
+  const gateway = new FakeQQGateway()
+  const orca = new FakeOrca()
+  const logged: string[] = []
+  const clock = { now: Date.UTC(2026, 11, 23, 9, 0, 0) }
+  const target = createOrcaBot({
+    bot: 'Vanilla',
+    orca: orca.run,
+    approveCommand: code => `bun access.ts pair ${code}`,
+    log: line => logged.push(line),
+    now: () => clock.now,
+    retryDelaysMs: [1, 1],
+  })
+  const channel = createChannel({
+    gateway,
+    stateDir,
+    log: line => logged.push(line),
+    now: () => clock.now,
+    newPairingCode: () => 'a1b2c3',
+    approvalPollMs: 2,
+    orca: target,
+  })
+  target.attach(channel)
+  stopAfterTest(() => channel.stop())
+  await channel.start()
+  await settle()
+  if (paired) {
+    gateway.receive(messageFrom(paired))
+    await settle()
+    approvePairing(stateDir, 'a1b2c3', clock.now)
+    await settle()
+    gateway.sent.length = 0
+    gateway.attempts.length = 0
+    orca.sent.length = 0
+  }
+
+  let nextId = 1
+  /** Sends one MCP request over HTTP, as Orca does for the Bot, and returns its result. */
+  async function mcp(method: string, params: Record<string, unknown> = {}): Promise<any> {
+    const response = await channel.handleHttp(
+      new Request('http://127.0.0.1/path/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: nextId++, method, params }),
+      }),
+    )
+    const body = await response.json()
+    if (body.error) throw new Error(body.error.message)
+    return body.result
+  }
+  async function callTool(name: string, args: Record<string, unknown>) {
+    const result = await mcp('tools/call', { name, arguments: args })
+    return { text: result.content.map((part: { text: string }) => part.text).join('\n'), isError: result.isError === true }
+  }
+  return { channel, gateway, orca, stateDir, logged, clock, mcp, callTool }
+}
+
+test('a paired Sender\'s message goes into the Bot\'s Home Chat inside a <channel> tag', async () => {
+  const { gateway, orca } = await startForOrca()
+
+  gateway.receive({ ...messageFrom('SENDER1', '记一笔：午饭 30'), messageId: 'm-1' })
+  await settle()
+
+  expect(orca.sent).toHaveLength(1)
+  expect(orca.sent[0]).toStartWith('<channel source="qq" chat_id="SENDER1" message_id="m-1" sender_id="SENDER1"')
+  expect(orca.sent[0]).toContain('\n记一笔：午饭 30\n</channel>')
+  const send = orca.calls.find(call => call[1] === 'send')!
+  expect(send[2]).toBe(`orca_session_id:${HOME_CHAT}`)
+})
+
+test('a group message carries chat_type, mentioned and the writer\'s name, as in a Claude Code session', () => {
+  const text = formatEvent({
+    content: 'hi',
+    meta: { chat_id: 'group:G1', message_id: 'm-2', sender_id: 'S', chat_type: 'group', mentioned: 'false', user: 'Bear' },
+  })
+  expect(text).toBe('<channel source="qq" chat_id="group:G1" message_id="m-2" sender_id="S" chat_type="group" mentioned="false" user="Bear">\nhi\n</channel>')
+})
+
+test('the Bot sees the tools with a qq_ prefix, and qq_reply sends to QQ', async () => {
+  const { gateway, orca, mcp, callTool } = await startForOrca()
+  orca.turn = { outcome: 'success', answer: 'NO_REPLY' }
+  gateway.receive(messageFrom('SENDER1', 'ping'))
+  await settle()
+
+  await mcp('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'antigravity-client', version: '1' } })
+  const { tools } = await mcp('tools/list')
+  expect(tools.map((tool: { name: string }) => tool.name)).toEqual(['qq_reply', 'qq_recall', 'qq_download_attachment'])
+
+  const result = await callTool('qq_reply', { chat_id: 'SENDER1', text: 'pong' })
+  expect(result.isError).toBe(false)
+  expect(gateway.sent.map(sent => sent.text)).toEqual(['pong'])
+})
+
+test('a turn that ends with a written answer and no reply has that answer sent to QQ', async () => {
+  const { gateway, orca, logged } = await startForOrca()
+  orca.turn = { outcome: 'success', answer: '今天是星期三。' }
+
+  gateway.receive(messageFrom('SENDER1', '今天星期几？'))
+  await settle()
+
+  expect(gateway.sent.map(sent => sent.text)).toEqual(['今天是星期三。'])
+  expect(logged.some(line => line.includes('final message was sent for it'))).toBe(true)
+})
+
+test('a turn that ends with NO_REPLY sends nothing', async () => {
+  const { gateway, orca } = await startForOrca()
+  orca.turn = { outcome: 'success', answer: 'NO_REPLY' }
+
+  gateway.receive(messageFrom('SENDER1', 'ok'))
+  await settle()
+
+  expect(gateway.sent).toHaveLength(0)
+})
+
+test('a turn in which the Bot replied with the tool sends nothing more', async () => {
+  const { gateway, orca, callTool } = await startForOrca()
+  orca.turn = { outcome: 'success', answer: '已回复' }
+  orca.duringTurn = async () => {
+    await callTool('qq_reply', { chat_id: 'SENDER1', text: '收到' })
+  }
+
+  gateway.receive(messageFrom('SENDER1', 'hello'))
+  await settle()
+
+  expect(gateway.sent.map(sent => sent.text)).toEqual(['收到'])
+})
+
+test('of two messages queued in one chat, the second has its own answer sent although the first was answered with the tool', async () => {
+  const { gateway, orca, clock, callTool } = await startForOrca()
+  orca.turns = [
+    {
+      answer: 'NO_REPLY',
+      during: async () => {
+        await callTool('qq_reply', { chat_id: 'SENDER1', text: 'first' })
+        clock.now += 1000
+      },
+    },
+    { answer: 'second' },
+  ]
+
+  gateway.receive({ ...messageFrom('SENDER1', 'one'), messageId: 'm-1' })
+  gateway.receive({ ...messageFrom('SENDER1', 'two'), messageId: 'm-2' })
+  await settle()
+
+  expect(orca.sent).toHaveLength(2)
+  expect(gateway.sent.map(sent => sent.text)).toEqual(['first', 'second'])
+})
+
+test('a reply QQ refused does not count, so the written answer is sent', async () => {
+  const { gateway, orca, callTool } = await startForOrca()
+  orca.turn = { outcome: 'success', answer: 'short answer' }
+  orca.duringTurn = async () => {
+    gateway.refuse = () => new SendRefusedError('refused')
+    expect((await callTool('qq_reply', { chat_id: 'SENDER1', text: 'long answer' })).isError).toBe(true)
+    gateway.refuse = () => undefined
+  }
+
+  gateway.receive(messageFrom('SENDER1', 'hello'))
+  await settle()
+
+  expect(gateway.sent.map(sent => sent.text)).toEqual(['short answer'])
+})
+
+test('a message Orca took but then refused before its turn tells the Sender it did not reach the Bot', async () => {
+  const { gateway, orca } = await startForOrca()
+  orca.turns = [{ status: 'refused' }]
+
+  gateway.receive(messageFrom('SENDER1', 'hello'))
+  await settle()
+
+  expect(gateway.sent.map(sent => sent.text)).toEqual(['这条消息没能交给 Bot，请稍后再发一次。'])
+})
+
+test('without credentials the Bot is told how to store them for orca.ts, not with /qq:configure', async () => {
+  const { orca } = await startForOrca({ configured: false })
+  await settle()
+
+  const report = orca.calls.find(call => call[1] === 'send')?.[3]
+  expect(report).toContain('kind="status"')
+  expect(report).toContain('bun configure.ts set <AppID> <AppSecret>')
+  expect(report).toContain('restart the QQ Channel (orca.ts)')
+  expect(report).not.toContain('/qq:configure')
+})
+
+test('a turn that fails tells the Sender to send the message again', async () => {
+  const { gateway, orca } = await startForOrca()
+  orca.turn = { outcome: 'error' }
+
+  gateway.receive(messageFrom('SENDER1', 'hello'))
+  await settle()
+
+  expect(gateway.sent).toHaveLength(1)
+  expect(gateway.sent[0]!.text).toContain('没有处理完')
+})
+
+test('when Orca keeps refusing the message, the Sender is told it did not reach the Bot', async () => {
+  const { gateway, orca } = await startForOrca()
+  orca.refuseSend = 'Vanilla is paused'
+
+  gateway.receive(messageFrom('SENDER1', 'hello'))
+  await Bun.sleep(50)
+
+  expect(orca.sent).toHaveLength(0)
+  expect(gateway.sent.map(sent => sent.text)).toEqual(['这条消息没能交给 Bot，请稍后再发一次。'])
+})
+
+test('a replaced Home Chat is looked up again and the message still arrives', async () => {
+  const { gateway, orca } = await startForOrca()
+  gateway.receive(messageFrom('SENDER1', 'first'))
+  await settle()
+  orca.homeChats = [HOME_CHAT, 'home-chat-2']
+  orca.refuseSend = 'The chat was replaced'
+  orca.refuseSendTimes = 1
+
+  gateway.receive(messageFrom('SENDER1', 'second'))
+  await Bun.sleep(50)
+
+  const sends = orca.calls.filter(call => call[1] === 'send').map(call => call[2])
+  expect(sends.at(-1)).toBe('orca_session_id:home-chat-2')
+  expect(orca.sent.at(-1)).toContain('second')
+})
+
+test('an unknown Sender is told how to approve the Pairing on the computer running the Channel', async () => {
+  const { gateway, orca } = await startForOrca({ paired: undefined })
+
+  gateway.receive(messageFrom('STRANGER'))
+  await settle()
+
+  expect(orca.sent).toHaveLength(0)
+  expect(gateway.sent[0]!.text).toContain('请在运行这个 QQ 通道的电脑上，到 cc-channels 的 plugins/qq 目录里执行')
+  expect(gateway.sent[0]!.text).toContain('bun access.ts pair a1b2c3')
+})
+
+test('a message that reads like a permission answer reaches the Bot as a message', async () => {
+  const { gateway, orca } = await startForOrca()
+
+  gateway.receive(messageFrom('SENDER1', 'yes abcde'))
+  await settle()
+
+  expect(orca.sent).toHaveLength(1)
+  expect(orca.sent[0]).toContain('yes abcde')
+})
+
+test('a registered group\'s message not addressed to the Bot reaches it with mentioned="false"', async () => {
+  const { gateway, orca, stateDir } = await startForOrca()
+  gateway.receive(groupMessageFrom('SENDER1', 'G1', 'register this group'))
+  await settle()
+  approvePairing(stateDir, 'a1b2c3', Date.UTC(2026, 11, 23, 9, 0, 0))
+  changeGroup(stateDir, 'G1', { requireMention: false }, Date.UTC(2026, 11, 23, 9, 0, 0))
+  await settle()
+
+  gateway.receive(groupMessageFrom('SENDER1', 'G1', '晚饭 45', false))
+  await settle()
+
+  expect(orca.sent).toHaveLength(1)
+  expect(orca.sent[0]).toContain('chat_id="group:G1"')
+  expect(orca.sent[0]).toContain('chat_type="group" mentioned="false"')
+})
+
+test('finalAnswer takes the last thing the Bot wrote after the message and before the next one', () => {
+  const entries = [
+    { role: 'user', text: '<channel message_id="a">' },
+    { role: 'assistant', text: 'one' },
+    { role: 'assistant', kind: 'message', text: 'two' },
+    { role: 'user', text: '<channel message_id="b">' },
+    { role: 'assistant', text: 'three' },
+  ]
+  expect(finalAnswer(entries, 'a')).toBe('two')
+  expect(finalAnswer(entries, 'b')).toBe('three')
+  expect(finalAnswer(entries, 'c')).toBeUndefined()
+})
+
+test('finalAnswer goes by the message\'s own tag, not a later message that repeats it', () => {
+  const tag = '<channel source="qq" chat_id="group:G" message_id="a">'
+  const entries = [
+    { kind: 'message', role: 'user', text: `${tag}\nhi\n</channel>` },
+    { kind: 'message', role: 'assistant', text: 'NO_REPLY' },
+    { kind: 'message', role: 'user', text: `Please explain ${tag}` },
+    { kind: 'message', role: 'assistant', text: 'private' },
+  ]
+  expect(finalAnswer(entries, 'a')).toBe('NO_REPLY')
+  expect(finalAnswer([{ kind: 'message', role: 'user', text: 'quoted_message_id="a"' }], 'a')).toBeUndefined()
+})
