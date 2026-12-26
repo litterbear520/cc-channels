@@ -60,7 +60,7 @@ const RETRY_PROMPT =
 /** What each message's tag tells the Bot, where its owner does not see it. */
 const ANSWER_REMINDER =
   'Answer by ending your turn with the answer; it is sent to QQ for you. When you start a worker for this message, ' +
-  'send the acknowledgement now and the result later with qq_reply, reply_to set to this message_id.'
+  'send its result later with qq_reply, reply_to set to this message_id.'
 
 /** The Bot's chat seen as `orca agent read --json` gives it, newest last. */
 interface ReadEntry {

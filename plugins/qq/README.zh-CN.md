@@ -259,7 +259,7 @@ bun access.ts policy allowlist
 
 Bot 看到的工具名带 `qq_` 前缀：`qq_reply`、`qq_recall`、`qq_download_attachment`，参数与 `reply`、`recall`、`download_attachment` 一样。
 
-Channel 替 Bot 发的回答，只在它回答的那条消息已经不是聊天里最后一条时才引用它：那条消息之后又来了消息，或之后往这个聊天发过消息。回答的是最后一条消息时不带引用，按 Markdown 发。带引用的回答按纯文本发，因为 QQ 只能在纯文本消息里引用；QQ 不接受引用时，回答照样发出，只是不带引用。在群里，只有 QQ 把整个群的消息都发给 Channel 时，Channel 才看得到每一条：群主在 QQ 里打开“接收全部消息”以后，每条消息都以 `GROUP_MESSAGE_CREATE` 到达，@ 机器人的也一样。没有打开时，群里的回答一律带引用，因为中间可能有别人说过话。Bot 为一条 QQ 消息派出 Worker 时，用 `qq_reply` 加 `reply_to` 引用那条消息两次：这一轮发的确认，和 Worker 报告后发的结果。每条消息的注释都会提醒它。`reply_to` 指向别的消息的 `qq_reply` 不算 Bot 对当前这条消息的回答，所以当前这条的回答照样发出。
+Channel 替 Bot 发的回答，只在它回答的那条消息已经不是聊天里最后一条时才引用它：那条消息之后又来了消息，或之后往这个聊天发过消息。回答的是最后一条消息时不带引用，按 Markdown 发。带引用的回答按纯文本发，因为 QQ 只能在纯文本消息里引用；QQ 不接受引用时，回答照样发出，只是不带引用。在群里，只有 QQ 把整个群的消息都发给 Channel 时，Channel 才看得到每一条：群主在 QQ 里打开“接收全部消息”以后，每条消息都以 `GROUP_MESSAGE_CREATE` 到达，@ 机器人的也一样。没有打开时，群里的回答一律带引用，因为中间可能有别人说过话。`qq_reply` 也照这条：`reply_to` 指的那条消息之后聊天里没有别的消息时，不带引用发出，工具的结果会写明。Bot 为一条 QQ 消息派出的 Worker 报告后，Bot 用 `qq_reply` 发结果，`reply_to` 设成那条消息，所以只要中间隔着别的消息（例如 Bot 的确认），结果就引用它。每条消息的注释都会提醒 Bot。`reply_to` 指向别的消息的 `qq_reply` 不算 Bot 对当前这条消息的回答，所以当前这条的回答照样发出。
 
 一条消息只有 `停止`、`停` 或 `/stop` 时，不交给 Bot，而是像 Orca 聊天里的停止按钮那样，停下 Bot 正在做的这一轮。聊天里会收到“已叫停 Bot 正在做的这一轮。”；没有在做的事时是“Bot 现在没有在做的事。”；Orca 没接受时是“没能叫停 Bot，请到 Orca 里点停止。”。被叫停的这一轮不再发别的话。Orca 的命令行没有停止命令，所以 Channel 通过 Orca 本机的 runtime socket 发这个请求，socket 的位置写在 `orca-runtime.json` 里（macOS 在 `~/Library/Application Support/orca/`，Linux 在 `~/.config/orca/`；用 `ORCA_RUNTIME_FILE` 可以改用别的文件）。这是 Orca 自己内部用的接口，没有文档，Orca 升级后可能会变；变了的话，叫停会失败，并收到上面那句提示。
 

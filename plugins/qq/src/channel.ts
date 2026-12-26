@@ -158,15 +158,14 @@ const ORCA_INSTRUCTIONS = [
     'need the tag\'s chat_id and message_id. The person writing reads QQ, not this chat.',
   'Answer a message by writing your answer as the final message of your turn, after your last tool call: it is ' +
     'sent to that chat in QQ for you, the way the reply tool sends text, and it shows in this chat too. Write it ' +
-    'for the person in QQ, with no links to files on this computer. It quotes the message it answers when other ' +
-    'messages came into that chat after it, and goes unquoted otherwise. To say nothing, make your final message only ' +
+    'for the person in QQ, with no links to files on this computer. To say nothing, make your final message only ' +
     'NO_REPLY.',
   `Use the ${ORCA_TOOL_PREFIX}reply tool, with the chat_id from the tag, only to send images or files, to quote a ` +
     'message, or to write to another chat. Once you have sent a chat its answer with the tool, your final message ' +
     'is not sent there again, so end the turn with the same text: that way it shows in this chat.',
-  `When you start a worker for a QQ message, quote that message twice with ${ORCA_TOOL_PREFIX}reply and reply_to set ` +
-    'to its message_id: in the acknowledgement you send in that turn, and in the result you send when the worker ' +
-    'reports, to the chat_id the task came from. QQ then shows which request each one answers.',
+  `When a worker you started for a QQ message reports, send the result with ${ORCA_TOOL_PREFIX}reply to the chat_id ` +
+    'the task came from, with reply_to set to that message\'s message_id. Anything you send quotes the message it ' +
+    'answers only when other messages, yours included, sit between them in QQ; otherwise it goes unquoted.',
   `You can also write first with ${ORCA_TOOL_PREFIX}reply, with no message to answer.`,
   'A tag with attachment_paths carries images or files already saved on this computer: read them at those paths. ' +
     `One with attachment_count and no attachment_paths: call ${ORCA_TOOL_PREFIX}download_attachment with its ` +
@@ -560,8 +559,11 @@ export function createChannel({
     byChannel?: boolean
   }): Promise<string> {
     assertAllowed(chatId)
+    // For an Orca Bot, a message that would sit directly under the one it answers goes without a quote:
+    // the person can tell which one it answers, and a quote would send it as plain text.
+    const needless = orca !== undefined && replyTo !== undefined && replies.isLatestInChat(chatId, replyTo)
     // Another chat's message is treated like a forgotten one.
-    const quotable = replyTo === undefined ? undefined : quotableMessages.get(replyTo)
+    const quotable = replyTo === undefined || needless ? undefined : quotableMessages.get(replyTo)
     const quoting = quotable?.chatId === chatId ? quotable.quoteRef : undefined
     let files: OutboundFile[]
     try {
@@ -633,8 +635,9 @@ export function createChannel({
         throw new Error(`${part.label} was not sent${before}: ${scrub(error)}${after}`)
       }
     }
-    const unquoted =
-      replyTo !== undefined && !quoting
+    const unquoted = needless
+      ? '; without the quote, because nothing came into the chat after that message, so this one sits directly under it'
+      : replyTo !== undefined && !quoting
         ? '; without the quote, because the Channel has no quoting index for that message (it keeps them for recent messages only, and not across a restart)'
         : ''
     return describeSent(sentIds) + unquoted
