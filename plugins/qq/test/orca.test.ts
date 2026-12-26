@@ -170,7 +170,7 @@ test('a paired Sender\'s message goes into the Bot\'s Home Chat with its <channe
   // Orca hides a chat message that starts with <channel source=, so the owner would not see it.
   expect(orca.sent[0]).not.toStartWith('<channel')
   expect(orca.sent[0]).toStartWith('**QQ 私聊**\n\n<!-- <channel source="qq" chat_id="SENDER1" message_id="m-1" sender_id="SENDER1"')
-  expect(orca.sent[0]).toEndWith('"> Answer by ending your turn with the answer; it is sent to QQ for you. -->\n\n记一笔：午饭 30')
+  expect(orca.sent[0]).toEndWith('"> Answer by ending your turn with the answer; it is sent to QQ for you. When you start a worker for this message, send the acknowledgement now and the result later with qq_reply, reply_to set to this message_id. -->\n\n记一笔：午饭 30')
   const send = orca.calls.find(call => call[1] === 'send')!
   expect(send[2]).toBe(`orca_session_id:${HOME_CHAT}`)
 })
@@ -182,7 +182,7 @@ test('a group message names its writer for the owner and carries chat_type, ment
   })
   expect(text).toBe(
     '**Bear · QQ 群**\n\n<!-- <channel source="qq" chat_id="group:G1" message_id="m-2" sender_id="S" chat_type="group" mentioned="false" user="Bear"> ' +
-      'Answer by ending your turn with the answer; it is sent to QQ for you. -->\n\nhi',
+      'Answer by ending your turn with the answer; it is sent to QQ for you. When you start a worker for this message, send the acknowledgement now and the result later with qq_reply, reply_to set to this message_id. -->\n\nhi',
   )
 })
 
@@ -777,7 +777,92 @@ test('a Stop whose answer QQ refused is not taken again when QQ delivers it agai
   expect(stops).toBe(1)
 })
 
-test('in a group the answer quotes the message it answers', async () => {
+test('an answer to the chat\'s last message goes without a quote, as Markdown', async () => {
+  const { gateway, orca } = await startForOrca()
+  orca.turn = { outcome: 'success', answer: '记好了' }
+
+  gateway.receive({ ...messageFrom('SENDER1', '午饭 30'), quoteRef: 'REFIDX_1' })
+  await waitFor(() => gateway.sent.length > 0)
+
+  expect(gateway.sent.map(sent => sent.content)).toEqual([{ type: 'markdown', text: '记好了' }])
+})
+
+test('an answer quotes its message once another came after it, and the next answer quotes its own', async () => {
+  const { gateway, orca } = await startForOrca()
+  const held = gate()
+  orca.turns = [
+    { answer: '第一条的回答', during: () => held.opened },
+    { answer: '第二条的回答' },
+  ]
+
+  gateway.receive({ ...messageFrom('SENDER1', '第一条'), quoteRef: 'REFIDX_A' })
+  await settle()
+  gateway.receive({ ...messageFrom('SENDER1', '第二条'), quoteRef: 'REFIDX_B' })
+  await settle()
+  held.open()
+  await waitFor(() => gateway.sent.length >= 2)
+
+  // The first answer was sent after the second message, so the second is no longer the chat's last either.
+  expect(gateway.sent.map(sent => sent.content)).toEqual([
+    { type: 'text', text: '第一条的回答', quoting: 'REFIDX_A' },
+    { type: 'text', text: '第二条的回答', quoting: 'REFIDX_B' },
+  ])
+})
+
+test('in a group QQ sends whole, an answer to the last message goes without a quote, @ or not', async () => {
+  const { gateway, orca, stateDir } = await startForOrca()
+  gateway.receive(groupMessageFrom('SENDER1', 'G1', 'register this group'))
+  await settle()
+  approvePairing(stateDir, 'a1b2c3', Date.UTC(2026, 11, 23, 9, 0, 0))
+  await settle()
+  gateway.sent.length = 0
+  orca.turn = { outcome: 'success', answer: '记好了' }
+
+  gateway.receive({ ...groupMessageFrom('SENDER1', 'G1', '晚饭 45', true, true), quoteRef: 'REFIDX_7' })
+  await waitFor(() => gateway.sent.length > 0)
+
+  expect(gateway.sent.map(sent => sent.content)).toEqual([{ type: 'markdown', text: '记好了' }])
+})
+
+test('qq_reply quotes the message reply_to names, the chat\'s last one included, as for a worker\'s acknowledgement and result', async () => {
+  const { gateway, orca, callTool } = await startForOrca()
+  orca.turn = { outcome: 'success', answer: 'NO_REPLY' }
+  orca.duringTurn = async () => {
+    for (const text of ['收到，已经派人去做了', '做完了']) await callTool('qq_reply', { chat_id: 'SENDER1', text, reply_to: 'msg-q' })
+  }
+
+  gateway.receive({ ...messageFrom('SENDER1', '帮我查一下'), messageId: 'msg-q', quoteRef: 'REFIDX_Q' })
+  await waitFor(() => gateway.sent.length >= 2)
+
+  expect(gateway.sent.map(sent => sent.content)).toEqual([
+    { type: 'text', text: '收到，已经派人去做了', quoting: 'REFIDX_Q' },
+    { type: 'text', text: '做完了', quoting: 'REFIDX_Q' },
+  ])
+})
+
+test('a result the Bot sends for an earlier message does not stand in for the answer to the message it is on', async () => {
+  const { gateway, orca, callTool, clock } = await startForOrca()
+  orca.turns = [
+    { answer: '收到，已经派人去做了' },
+    {
+      answer: '第二个问题的回答',
+      during: async () => {
+        clock.now += 1000
+        await callTool('qq_reply', { chat_id: 'SENDER1', text: '第一件做完了', reply_to: 'msg-a' })
+      },
+    },
+  ]
+
+  gateway.receive({ ...messageFrom('SENDER1', '帮我做件事'), messageId: 'msg-a', quoteRef: 'REFIDX_A' })
+  await waitFor(() => gateway.sent.length === 1)
+  clock.now += 10_000
+  gateway.receive({ ...messageFrom('SENDER1', '第二个问题'), messageId: 'msg-b', quoteRef: 'REFIDX_B' })
+  await waitFor(() => gateway.sent.length >= 3)
+
+  expect(gateway.sent.map(sent => sent.text)).toEqual(['收到，已经派人去做了', '第一件做完了', '第二个问题的回答'])
+})
+
+test('in a group QQ sends only its mentions from, the answer quotes the message it answers', async () => {
   const { gateway, orca, stateDir } = await startForOrca()
   gateway.receive(groupMessageFrom('SENDER1', 'G1', 'register this group'))
   await settle()

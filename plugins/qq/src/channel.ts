@@ -39,8 +39,14 @@ export interface Channel {
   stop(): Promise<void>
   /** Answers one MCP request over HTTP, for an Orca Bot. Each request is served on its own, with no MCP session. */
   handleHttp(request: Request): Promise<Response>
-  /** Whether the reply tool sent anything to the chat at or after the given time. */
-  repliedSince(chatId: string, since: number): boolean
+  /**
+   * Whether the reply tool sent the chat anything at or after the given time
+   * that may answer the given inbound message: a send whose reply_to names
+   * another message answers that one instead.
+   */
+  repliedSince(chatId: string, since: number, messageId: string): boolean
+  /** Whether the given inbound message is surely still the last one in its chat; see ReplyPolicy. */
+  isLatestInChat(chatId: string, messageId: string): boolean
   /** Sends text to a chat as the reply tool would, quoting the given inbound message if set, and describes what was sent. */
   sendText(chatId: string, text: string, replyTo?: string): Promise<string>
 }
@@ -152,13 +158,16 @@ const ORCA_INSTRUCTIONS = [
     'need the tag\'s chat_id and message_id. The person writing reads QQ, not this chat.',
   'Answer a message by writing your answer as the final message of your turn, after your last tool call: it is ' +
     'sent to that chat in QQ for you, the way the reply tool sends text, and it shows in this chat too. Write it ' +
-    'for the person in QQ, with no links to files on this computer. To say nothing, make your final message only ' +
+    'for the person in QQ, with no links to files on this computer. It quotes the message it answers when other ' +
+    'messages came into that chat after it, and goes unquoted otherwise. To say nothing, make your final message only ' +
     'NO_REPLY.',
   `Use the ${ORCA_TOOL_PREFIX}reply tool, with the chat_id from the tag, only to send images or files, to quote a ` +
     'message, or to write to another chat. Once you have sent a chat its answer with the tool, your final message ' +
     'is not sent there again, so end the turn with the same text: that way it shows in this chat.',
-  `You can also write first with ${ORCA_TOOL_PREFIX}reply, for example when a worker reports that a task you ` +
-    'started from QQ is done: send the result to the chat_id the task came from.',
+  `When you start a worker for a QQ message, quote that message twice with ${ORCA_TOOL_PREFIX}reply and reply_to set ` +
+    'to its message_id: in the acknowledgement you send in that turn, and in the result you send when the worker ' +
+    'reports, to the chat_id the task came from. QQ then shows which request each one answers.',
+  `You can also write first with ${ORCA_TOOL_PREFIX}reply, with no message to answer.`,
   'A tag with attachment_paths carries images or files already saved on this computer: read them at those paths. ' +
     `One with attachment_count and no attachment_paths: call ${ORCA_TOOL_PREFIX}download_attachment with its ` +
     'chat_id and message_id, then read the paths it returns; do that too when not_saved says some could not be ' +
@@ -601,10 +610,10 @@ export function createChannel({
         const id = await part.send()
         sentIds.push(id)
         rememberSent(chatId, id)
-        if (orca && !byChannel) noteReply(chatId, triedAt)
+        if (orca && !byChannel) noteReply(chatId, triedAt, replyTo)
       } catch (error) {
         if (orca && !byChannel && (error instanceof DeliveryUnconfirmedError || error instanceof DeliveryUnknownError)) {
-          noteReply(chatId, triedAt)
+          noteReply(chatId, triedAt, replyTo)
         }
         const before = sentIds.length > 0 ? `, after ${describeSent(sentIds)}` : ''
         const rest = parts.length - sentIds.length - 1
@@ -634,12 +643,21 @@ export function createChannel({
   /**
    * When the Orca Bot's reply tool last sent each chat something that reached
    * QQ or may have, so that a turn it answered with the tool is told apart.
+   * A send without reply_to is kept under the chat's ID; one with reply_to
+   * under the chat's ID and that message's, so that a result the Bot sends
+   * for an earlier message does not count as answering the one it is on.
    * Kept in the state directory, so that a turn followed up again after a
    * restart is still told apart.
    */
   const lastReplyAt = new Map<string, number>(orca ? readReplyTimes(stateDir, log) : [])
-  function noteReply(chatId: string, at: number): void {
-    lastReplyAt.set(chatId, at)
+  // IDs from QQ hold no spaces, so a space parts the chat's ID from the message's.
+  const replyKey = (chatId: string, replyTo?: string) => (replyTo === undefined ? chatId : `${chatId} ${replyTo}`)
+  function noteReply(chatId: string, at: number, replyTo?: string): void {
+    const key = replyKey(chatId, replyTo)
+    // Deleted first so that the newest is last, and the oldest is forgotten first.
+    lastReplyAt.delete(key)
+    lastReplyAt.set(key, at)
+    if (lastReplyAt.size > REMEMBERED_MESSAGE_IDS) lastReplyAt.delete(lastReplyAt.keys().next().value!)
     try {
       writeOwnerOnly(replyTimesFile(stateDir), JSON.stringify(Object.fromEntries(lastReplyAt)))
     } catch (error) {
@@ -712,6 +730,8 @@ export function createChannel({
     const { group } = message
     // In a Direct chat the conversation is identified by its Sender.
     const chatId = group ? groupChatId(group.id) : message.senderId
+    // Noted before the access decision: a message that is not answered still stands in the chat.
+    replies.noteArrival(chatId, message.messageId, group?.wholeGroup)
     const decision = decide(stateDir, { senderId: message.senderId, ...(group ? { group } : {}) }, now(), newPairingCode)
     if (decision.action === 'drop') return
     replies.noteInbound(chatId, message.messageId, group?.mentionsBot)
@@ -948,8 +968,11 @@ export function createChannel({
         void server.close()
       }
     },
-    repliedSince(chatId, since) {
-      return (lastReplyAt.get(chatId) ?? -Infinity) >= since
+    repliedSince(chatId, since, messageId) {
+      return [replyKey(chatId), replyKey(chatId, messageId)].some(key => (lastReplyAt.get(key) ?? -Infinity) >= since)
+    },
+    isLatestInChat(chatId, messageId) {
+      return replies.isLatestInChat(chatId, messageId)
     },
     sendText(chatId, text, replyTo) {
       return reply({ chatId, text, filePaths: [], byChannel: true, ...(replyTo ? { replyTo } : {}) })

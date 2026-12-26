@@ -128,8 +128,15 @@ export function messageFrom(senderId: string, text = '你好'): InboundMessage {
 }
 
 /** A message the given Sender wrote in a Group chat, mentioning the bot unless told otherwise. */
-export function groupMessageFrom(senderId: string, groupId: string, text = '你好', mentionsBot = true): InboundMessage {
-  return { ...messageFrom(senderId, text), senderName: `name of ${senderId}`, group: { id: groupId, mentionsBot } }
+/** `wholeGroup` defaults to what QQ does: a message that does not mention the bot comes only with the whole group. */
+export function groupMessageFrom(
+  senderId: string,
+  groupId: string,
+  text = '你好',
+  mentionsBot = true,
+  wholeGroup = !mentionsBot,
+): InboundMessage {
+  return { ...messageFrom(senderId, text), senderName: `name of ${senderId}`, group: { id: groupId, mentionsBot, wholeGroup } }
 }
 
 /** Starts a connected Channel whose session has finished its handshake. */

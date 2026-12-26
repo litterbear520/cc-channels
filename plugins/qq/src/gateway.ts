@@ -127,6 +127,12 @@ export interface InboundMessage {
     id: string
     /** True when the message mentions the bot with an @. */
     mentionsBot: boolean
+    /**
+     * True when QQ sent it as one of all the group's messages, which it does
+     * once the group's owner turns on "receive all messages"; false when QQ
+     * sent it only because it mentions the bot.
+     */
+    wholeGroup: boolean
   }
   text: string
   /** When the Sender wrote it, as QQ reports it (ISO 8601). */

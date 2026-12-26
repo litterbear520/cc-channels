@@ -339,7 +339,7 @@ test('a group event QQ sends for a mention becomes a Group chat message that men
     messageId: 'ROBOT1.0_abc',
     senderId: 'SENDER1',
     senderName: '小明',
-    group: { id: 'GROUP1', mentionsBot: true },
+    group: { id: 'GROUP1', mentionsBot: true, wholeGroup: false },
     text: '你好',
     timestamp: '2026-11-11T09:00:00+08:00',
     attachments: [],
@@ -350,7 +350,7 @@ test('in a group that sends every message, the mention list tells whether the bo
   const everyMessage = { rawEventType: 'GROUP_MESSAGE_CREATE', kind: 'group', groupOpenid: 'GROUP1' } as const
 
   const plain = toInboundMessage(event({ ...everyMessage, content: 'lunch?' }))
-  expect(plain?.group).toEqual({ id: 'GROUP1', mentionsBot: false })
+  expect(plain?.group).toEqual({ id: 'GROUP1', mentionsBot: false, wholeGroup: true })
   expect(plain?.text).toBe('lunch?')
 
   const mentioning = toInboundMessage(
@@ -363,7 +363,7 @@ test('in a group that sends every message, the mention list tells whether the bo
       ],
     }),
   )
-  expect(mentioning?.group).toEqual({ id: 'GROUP1', mentionsBot: true })
+  expect(mentioning?.group).toEqual({ id: 'GROUP1', mentionsBot: true, wholeGroup: true })
   // The bot's own mention is taken out; another member's is shown by name.
   expect(mentioning?.text).toBe('ask @小红 about it')
 

@@ -40,8 +40,6 @@ interface PendingTurn {
   since?: number
   /** Whether this is the ask about a turn that wrote no answer. */
   retried: boolean
-  /** Whether the message came from a group, where the answer quotes it. */
-  group: boolean
 }
 
 /** What the Bot ends its final message with when it chose to send nothing, as Orca tells Bots to. */
@@ -60,7 +58,9 @@ const RETRY_PROMPT =
   `If nothing needs saying, answer exactly ${QUIET_MARKER}.`
 
 /** What each message's tag tells the Bot, where its owner does not see it. */
-const ANSWER_REMINDER = 'Answer by ending your turn with the answer; it is sent to QQ for you.'
+const ANSWER_REMINDER =
+  'Answer by ending your turn with the answer; it is sent to QQ for you. When you start a worker for this message, ' +
+  'send the acknowledgement now and the result later with qq_reply, reply_to set to this message_id.'
 
 /** The Bot's chat seen as `orca agent read --json` gives it, newest last. */
 interface ReadEntry {
@@ -318,7 +318,7 @@ export function createOrcaBot({
 
   /**
    * After the turn, sends the Bot's final message to QQ if it sent nothing
-   * there itself, quoting the message in a group. A turn that wrote nothing is
+   * there itself, quoting the message when it is no longer the chat's last. A turn that wrote nothing is
    * asked once, and the ask's own turn is followed the same way.
    */
   async function followUp(verdict: any, turn: PendingTurn & { since: number }) {
@@ -333,7 +333,7 @@ export function createOrcaBot({
       log(`a QQ message's turn ended as ${verdict?.status ?? 'unknown'}; nothing was sent for it`)
       return
     }
-    if (channel.repliedSince(chatId, since)) return
+    if (channel.repliedSince(chatId, since, messageId)) return
     if (verdict.status === 'done' && verdict.outcome !== 'success' && stoppedAt >= since) {
       log(`a QQ message's turn was stopped from QQ (${verdict.outcome ?? 'no outcome'}); nothing more was sent for it`)
       return
@@ -380,7 +380,7 @@ export function createOrcaBot({
       return
     }
     if (answer === QUIET_MARKER || answer.endsWith(QUIET_MARKER)) return
-    await channel.sendText(chatId, answer, turn.group ? messageId : undefined)
+    await channel.sendText(chatId, answer, channel.isLatestInChat(chatId, messageId) ? undefined : messageId)
     log('the Bot ended a turn without sending to QQ; its final message was sent for it')
   }
 
@@ -404,7 +404,7 @@ export function createOrcaBot({
       const { requestId, sessionId, sentAt, turn, earlierTurnEnded } = entered
       // A problem report has no chat to answer in.
       if (!chatId || !messageId) return
-      const kept: PendingTurn = { requestId, sessionId, chatId, messageId, sentAt, retried: false, group: event.meta.chat_type === 'group' }
+      const kept: PendingTurn = { requestId, sessionId, chatId, messageId, sentAt, retried: false }
       keep(kept)
       void follow(kept, turn, earlierTurnEnded).catch(error =>
         log(`could not check whether the Bot answered in QQ: ${error instanceof Error ? error.message : error}`),

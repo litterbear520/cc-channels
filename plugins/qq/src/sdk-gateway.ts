@@ -93,6 +93,8 @@ export function toButtonPress(event: InteractionEvent): ButtonPress | undefined 
 
 /** QQ sends this event only for a group message that mentions the bot, with the mention already taken out. */
 const GROUP_MENTION_EVENT = 'GROUP_AT_MESSAGE_CREATE'
+/** QQ sends every message of a group, mentions included, as this event once "receive all messages" is on. */
+const GROUP_EVERY_MESSAGE_EVENT = 'GROUP_MESSAGE_CREATE'
 
 /** The path of QQ's API for one chat, to which `/messages` or `/files` is added. */
 const chatPath = (chatId: string) => {
@@ -154,6 +156,7 @@ export function toInboundMessage(message: SdkInboundMessage): InboundMessage | u
             id: message.groupOpenid!,
             mentionsBot:
               message.rawEventType === GROUP_MENTION_EVENT || (message.mentions ?? []).some(mention => mention.is_you === true),
+            wholeGroup: message.rawEventType === GROUP_EVERY_MESSAGE_EVENT,
           },
         }
       : {}),

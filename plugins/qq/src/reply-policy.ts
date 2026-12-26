@@ -42,6 +42,18 @@ interface LatestInbound {
   used: number
 }
 
+/** What the Channel knows of the end of one chat. */
+interface ChatTail {
+  /** The chat's last inbound message, unless something was sent to the chat after it. */
+  lastInbound?: string
+  /**
+   * Whether QQ sent that message as one of all the group's messages, so that
+   * none written before it went unseen. Without the group's "receive all
+   * messages" setting, QQ sends only the messages that mention the bot.
+   */
+  wholeGroup: boolean
+}
+
 /**
  * The connection failed in a way that leaves open whether QQ took the message.
  * It is not sent again, in any form, so that the Sender never gets it twice.
@@ -66,6 +78,19 @@ export interface DeliveryTag {
 export const newDeliveryTag = (): DeliveryTag => ({ delivery: randomUUID().slice(0, 8), part: 1 })
 
 export interface ReplyPolicy {
+  /**
+   * Records that a message arrived in a chat, before anything decides whether
+   * it is answered, so that the Channel knows the chat's last message.
+   * `wholeGroup` is set for a group message.
+   */
+  noteArrival(chatId: string, messageId: string, wholeGroup?: boolean): void
+  /**
+   * Whether the given inbound message is surely the last one in its chat:
+   * nothing arrived in the chat or was sent there after it, and, in a group,
+   * QQ sent it as one of all the group's messages, so none went unseen. An
+   * answer to it then needs no quote, as nothing stands between them.
+   */
+  isLatestInChat(chatId: string, messageId: string): boolean
   /** Records that a message arrived in a chat. The next messages to that chat are Passive replies to this one. */
   noteInbound(chatId: string, messageId: string, mentionsBot?: boolean): void
   /**
@@ -114,8 +139,31 @@ export function createReplyPolicy({
   onTry?: (entry: SentEntry) => void
 }): ReplyPolicy {
   const latest = new Map<string, LatestInbound>()
+  const tails = new Map<string, ChatTail>()
+  /**
+   * Marks a chat as having had something sent after the inbound message that
+   * was its last when the send began. One that arrived while QQ was answering
+   * the send is left as the last: QQ had taken the send before it.
+   */
+  const noteOutbound = (chatId: string, lastWhenSent: string | undefined) => {
+    const tail = tails.get(chatId)
+    if (tail && tail.lastInbound === lastWhenSent) tail.lastInbound = undefined
+  }
 
   return {
+    noteArrival(chatId, messageId, wholeGroup) {
+      // Deleted first so that the chat moves to the end, which is the newest.
+      tails.delete(chatId)
+      tails.set(chatId, { lastInbound: messageId, wholeGroup: wholeGroup === true })
+      if (tails.size > REMEMBERED_CHATS) tails.delete(tails.keys().next().value!)
+    },
+
+    isLatestInChat(chatId, messageId) {
+      const tail = tails.get(chatId)
+      if (!tail || tail.lastInbound !== messageId) return false
+      return groupIdOf(chatId) === undefined || tail.wholeGroup
+    },
+
     noteInbound(chatId, messageId, mentionsBot) {
       // Deleted first so that the chat moves to the end, which is the newest.
       latest.delete(chatId)
@@ -143,11 +191,15 @@ export function createReplyPolicy({
           quoting: content.type === 'text' && content.quoting !== undefined,
           outcome: 'unknown',
         }
+        const lastWhenSent = tails.get(chatId)?.lastInbound
         try {
           const receipt = await gateway.send(chatId, content, target)
+          noteOutbound(chatId, lastWhenSent)
           onTry({ ...line, outcome: 'sent', ...answerFields(receipt) })
           return receipt.messageId
         } catch (error) {
+          // A try that may have reached QQ may show in the chat, after the last inbound message.
+          if (!(error instanceof SendRefusedError)) noteOutbound(chatId, lastWhenSent)
           onTry({ ...line, outcome: outcomeOf(error), ...answerFields(error instanceof SendError ? error.receipt : undefined) })
           const reason = `${mode} as ${content.type}: ${error instanceof Error ? error.message : String(error)}`
           if (!(error instanceof SendRefusedError)) {

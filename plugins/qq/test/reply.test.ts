@@ -449,3 +449,41 @@ test('an optional reply argument given as null counts as left out', async () => 
   expect(result.isError).toBe(false)
   expect(gateway.sent).toHaveLength(1)
 })
+
+test('a message stays the chat\'s last until something reaches QQ after it, and in a group only when QQ sent it with the whole group', async () => {
+  const gateway = new FakeQQGateway()
+  const policy = createReplyPolicy({ gateway, now: () => 1000 })
+  policy.noteArrival('SENDER1', 'message-1')
+  policy.noteArrival('SENDER1', 'message-2')
+  expect(policy.isLatestInChat('SENDER1', 'message-1')).toBe(false)
+  expect(policy.isLatestInChat('SENDER1', 'message-2')).toBe(true)
+
+  gateway.refuse = () => new SendRefusedError('refused')
+  await expect(policy.deliver('SENDER1', [{ type: 'text', text: 'refused' }])).rejects.toThrow()
+  expect(policy.isLatestInChat('SENDER1', 'message-2')).toBe(true)
+  gateway.refuse = () => undefined
+  await policy.deliver('SENDER1', [{ type: 'text', text: 'sent' }])
+  expect(policy.isLatestInChat('SENDER1', 'message-2')).toBe(false)
+
+  // QQ sending only the group's mentions, others may have written in between.
+  policy.noteArrival('group:G1', 'g-1', false)
+  expect(policy.isLatestInChat('group:G1', 'g-1')).toBe(false)
+  policy.noteArrival('group:G1', 'g-2', true)
+  expect(policy.isLatestInChat('group:G1', 'g-2')).toBe(true)
+})
+
+test('a message that arrives while QQ answers a send stays the chat\'s last', async () => {
+  const gateway = new FakeQQGateway()
+  const policy = createReplyPolicy({ gateway, now: () => 1000 })
+  const send = gateway.send.bind(gateway)
+  gateway.send = async (...args) => {
+    const receipt = await send(...args)
+    policy.noteArrival('SENDER1', 'message-2')
+    return receipt
+  }
+  policy.noteArrival('SENDER1', 'message-1')
+
+  await policy.deliver('SENDER1', [{ type: 'text', text: 'answer to the first' }])
+
+  expect(policy.isLatestInChat('SENDER1', 'message-2')).toBe(true)
+})
